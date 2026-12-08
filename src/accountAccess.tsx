@@ -1,0 +1,69 @@
+import {useEffect,useState,type FormEvent,type ReactNode} from 'react'
+
+type Purpose='signup'|'reset'
+type Mode='login'|Purpose
+type Link={purpose:Purpose;token:string}
+type AccountProps={
+ busy:boolean
+ signedIn?:ReactNode
+ emailLinks:boolean
+ signIn:(email:string,password:string)=>void
+ sendLink:(purpose:Purpose,email:string)=>Promise<void>
+ finish:(purpose:Purpose,token:string,password:string)=>Promise<void>
+}
+
+function consumeLink():Link|undefined {
+ const hash=new URLSearchParams(window.location.hash.slice(1))
+ for(const purpose of ['signup','reset'] as const){
+  const token=hash.get(purpose)
+  if(token!==null){
+   window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search)
+   return {purpose,token}
+  }
+ }
+}
+
+export function AccountAccess({busy,emailLinks,signIn,sendLink,finish,signedIn}:AccountProps) {
+ const [mode,setMode]=useState<Mode>('login'),[link,setLink]=useState<Link>(),[note,setNote]=useState(''),[error,setError]=useState(false),[working,setWorking]=useState(false)
+ useEffect(()=>{
+  const check=()=>{const next=consumeLink();if(next){setLink(next);setNote('')}}
+  check();window.addEventListener('hashchange',check)
+  return ()=>window.removeEventListener('hashchange',check)
+ },[])
+ const go=(next:Mode)=>{setMode(next);setLink(undefined);setNote('')}
+ const submit=async(e:FormEvent<HTMLFormElement>)=>{
+  e.preventDefault()
+  const f=new FormData(e.currentTarget),email=String(f.get('email')??''),password=String(f.get('password')??'')
+  setNote('');setError(false)
+  if(!link&&mode==='login'){signIn(email,password);return}
+  if(link&&password!==String(f.get('confirm')??'')){setError(true);setNote('The passwords don’t match.');return}
+  setWorking(true)
+  try{
+   if(link){
+    await finish(link.purpose,link.token,password)
+    go('login');setNote(link.purpose==='signup'?'Email verified. You can now sign in.':'Password changed. Sign in with your new password.')
+   }else if(mode!=='login'){
+    await sendLink(mode,email)
+    go('login');setNote('If this email can be used for that request, a link will arrive shortly. Check spam if needed.')
+   }
+  }catch(e){setError(true);setNote(e instanceof Error?e.message:'The request could not be completed.')}
+  finally{setWorking(false)}
+ }
+ if(signedIn&&!link)return <>{note&&<p role="status">{note}</p>}{signedIn}</>
+ return <>
+  {note&&<p role={error?'alert':'status'}>{note}</p>}
+  <form key={link?.purpose??mode} className="stack" onSubmit={submit}>
+   {link?<><p>{link.purpose==='signup'?'Verify your email and choose a captain password.':'Choose a new password for your account.'}</p>
+    <label>New password<input name="password" type="password" autoComplete="new-password" required minLength={14} maxLength={128}/></label>
+    <label>Confirm password<input name="confirm" type="password" autoComplete="new-password" required minLength={14} maxLength={128}/></label>
+   </>:<>
+    {mode!=='login'&&<p>{mode==='signup'?'Create a captain account by verifying your email.':'Request a password reset link for a verified captain account.'}</p>}
+    <label>Email<input name="email" type="email" autoComplete={mode==='login'?'username':'email'} required maxLength={254}/></label>
+    {mode==='login'&&<label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={128}/></label>}
+   </>}
+   <button className="primary" disabled={busy||working}>{link?(link.purpose==='signup'?'Verify and create account':'Set new password'):mode==='signup'?'Email verification link':mode==='reset'?'Email reset link':'Sign in'}</button>
+  </form>
+  {emailLinks&&!link&&mode==='login'&&<div className="actions"><button className="secondary" type="button" disabled={working} onClick={()=>go('signup')}>Create captain account</button><button className="secondary" type="button" disabled={working} onClick={()=>go('reset')}>Forgot password?</button></div>}
+  {(link||mode!=='login')&&<button className="secondary" type="button" disabled={working} onClick={()=>go('login')}>Back to sign in</button>}
+ </>
+}
