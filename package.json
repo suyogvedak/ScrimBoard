@@ -6,9 +6,10 @@
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "serve": "node --experimental-strip-types server/main.ts serve",
-    "admin": "node --experimental-strip-types server/main.ts",
-    "backup": "node --experimental-strip-types server/backup.ts",
+    "serve": "node --env-file-if-exists=.env server/main.ts serve",
+    "admin": "node --env-file-if-exists=.env server/main.ts",
+    "invite:organizer": "node --env-file-if-exists=.env server/main.ts organizer-invite",
+    "backup": "node --env-file-if-exists=.env server/backup.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json"
   },
   "dependencies": {

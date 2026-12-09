@@ -1,4 +1,6 @@
 import QRCode from 'qrcode'
+import {checkDnsProof,decideOrgReview,listOrgReviews,listingStatus,lookupTxt,organizerProfile,organizerVerified,requestOrgReview,startProof,trialCapacity,type TxtLookup} from './organizerVerification.ts'
+import {registerFirebaseIdentity,type FirebaseAuth} from './firebaseAuth.ts'
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http'
 import {randomBytes} from 'node:crypto'
 import {readFileSync,readdirSync} from 'node:fs'
@@ -14,7 +16,6 @@ import {activeRooms,canJoinRoom,hideRoom,releaseRoom,roomDetails} from './rooms.
 
 class ApiError extends Error {status:number;constructor(status:number,message:string){super(message);this.status=status}}
 const fail=(code:number,msg:string):never=>{throw new ApiError(code,msg)}
-const cookieName='scrim_session'
 const duration=12*3600
 type Data=Record<string,unknown>
 const asText=(p:unknown,limit=200):string=>typeof p==='string'&&p.length<=limit?p:fail(400,'Invalid text field.')
@@ -34,20 +35,33 @@ async function jsonBody(req:IncomingMessage):Promise<Data>{
  for await(const chunk of req){size+=chunk.length;if(size>500000)return fail(413,'Request too large.');chunks.push(chunk)}
  try{const v=JSON.parse(Buffer.concat(chunks).toString());if(!v||typeof v!=='object'||Array.isArray(v))return fail(400,'Expected an object.');return v}catch{return fail(400,'Invalid JSON.')}
 }
-function actor(db:Store,req:IncomingMessage):Actor|undefined{
+function limitAccountRequest(db:Store,req:IncomingMessage,email:string,now=Date.now()){
+   tx(db,()=>{db.prepare('DELETE FROM login_attempt WHERE expires<=?').run(now)
+    const buckets=['ip:'+digest(req.socket.remoteAddress??'unknown'),'account:'+digest(email)]
+    for(const [i,bucket] of buckets.entries()){const a=db.prepare('SELECT hits FROM login_attempt WHERE bucket=?').get(bucket) as {hits:number}|undefined;if((a?.hits??0)>=(i===0?40:12))fail(429,'Try again later.')}
+    for(const bucket of buckets)db.prepare('INSERT INTO login_attempt VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1').run(bucket,now+15*60000)
+   })
+}
+function actor(db:Store,req:IncomingMessage,cookieName:string,firebaseEnabled:boolean):Actor|undefined{
  const raw=req.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.slice(cookieName.length+1)
  if(!raw||!/^[0-9a-f]{64}$/.test(raw))return
- return db.prepare(`SELECT a.id,a.email,${accountRole} AS kind FROM session s JOIN account a ON s.actor=a.id WHERE s.token=? AND s.expires>?`).get(digest(raw),Date.now()) as Actor|undefined
+ const row=db.prepare(`SELECT a.id,a.email,${accountRole} AS kind,
+  EXISTS (SELECT 1 FROM firebase_session WHERE token=s.token) AS firebaseSession,
+  EXISTS (SELECT 1 FROM firebase_account WHERE actor=a.id) AS firebaseLinked
+  FROM session s JOIN account a ON s.actor=a.id WHERE s.token=? AND s.expires>?`).get(digest(raw),Date.now()) as (Actor&{firebaseSession:number;firebaseLinked:number})|undefined
+ if(!row||row.kind!=='admin'&&(firebaseEnabled?!row.firebaseSession:!!(row.firebaseLinked||row.firebaseSession)))return
+ return row
 }
 const decode=(e:EventRow)=>({state:JSON.parse(e.state) as DB,allowed:JSON.parse(e.tiers) as Tier[]})
-function publicEvent(e:EventRow){
+function publicEvent(db:Store,e:EventRow){
  const {state,allowed}=decode(e)
- return {id:e.id,title:e.title,organizer:e.organizer,tiers:allowed,revision:e.revision,slots:slots(state),fee:state.fee,matches:state.matches,standings:Object.fromEntries(allowed.map(t=>[t,board(state,t)])),moves:state.moves.map(({reason,...m})=>({...m,name:state.squads.find(s=>s.id===m.squad)?.name})),publishedAt:state.publishedAt}
+ return {...listingStatus(db,e.id,e.owner),id:e.id,title:e.title,organizer:e.organizer,tiers:allowed,revision:e.revision,slots:slots(state),fee:state.fee,matches:state.matches,standings:Object.fromEntries(allowed.map(t=>[t,board(state,t)])),moves:state.moves.map(({reason,...m})=>({...m,name:state.squads.find(s=>s.id===m.squad)?.name})),publishedAt:state.publishedAt}
 }
-export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;staticDir?:string;mail?:Mailer}){
+export function createApp(db:Store,{origin,staticDir,mail,reviewMode=false,firebase,dns=lookupTxt}:{origin:string;staticDir?:string;mail?:Mailer;reviewMode?:boolean;firebase?:FirebaseAuth;dns?:TxtLookup}){
  const secure=new URL(origin).protocol==='https:'
+ const cookieName=reviewMode?'scrim_review_session':'scrim_session'
  const assets=new Map<string,{body:Buffer;type:string}>()
- if(staticDir){const html=readFileSync(join(staticDir,'index.html'));for(const route of ['/','/workspace','/preview',...Object.values(portalPath)])assets.set(route,{body:html,type:'text/html; charset=utf-8'});for(const file of readdirSync(join(staticDir,'assets'))){if(/^[a-zA-Z0-9_.-]+\.(js|css)$/.test(file))assets.set('/assets/'+file,{body:readFileSync(join(staticDir,'assets',file)),type:file.endsWith('.js')?'text/javascript':'text/css'})}}
+ if(staticDir){const html=readFileSync(join(staticDir,'index.html'));for(const route of ['/','/workspace','/preview',...Object.values(portalPath),'/signup/player','/signup/organizer','/signup/admin'])assets.set(route,{body:html,type:'text/html; charset=utf-8'});for(const file of readdirSync(join(staticDir,'assets'))){if(/^[a-zA-Z0-9_.-]+\.(js|css)$/.test(file))assets.set('/assets/'+file,{body:readFileSync(join(staticDir,'assets',file)),type:file.endsWith('.js')?'text/javascript':'text/css'})}}
  const send=(res:ServerResponse,code:number,data:unknown)=>{res.writeHead(code,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data))}
  const cookie=(token:string,age:number)=>cookieName+'='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(secure?'; Secure':'')
  return createServer(async(req,res)=>{
@@ -56,13 +70,13 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
  if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000')
  try{
   if(!req.url?.startsWith('/')||req.url.startsWith('//'))return fail(400,'Invalid path.')
-  const {pathname:path}=new URL(req.url,origin);const method=req.method
+  const {pathname:path,searchParams}=new URL(req.url,origin);const method=req.method
   if(method==='GET'&&assets.has(path)){const a=assets.get(path)!;res.writeHead(200,{'Content-Type':a.type});res.end(a.body);return}
   if(method==='POST'&&req.headers.origin!==origin)return fail(403,'Origin not allowed.')
-  if(path==='/api/account/options'&&method==='GET')return send(res,200,{emailLinks:!!mail})
+  if(path==='/api/account/options'&&method==='GET')return send(res,200,firebase?{emailLinks:false,firebaseEmail:true}:{emailLinks:!!mail})
   const accountRoute=/^\/api\/account\/(signup|reset)\/(request|complete)$/.exec(path)
   if(accountRoute&&method==='POST'){
-   if(!mail)return fail(503,'Email sign-up and recovery are not configured.')
+   if(!mail||firebase)return fail(503,'Email sign-up and recovery are not configured.')
    const purpose=accountRoute[1]==='signup'?'signup':'reset'
    const data=await jsonBody(req)
    if(accountRoute[2]==='request'){
@@ -77,28 +91,84 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
    if(purpose==='reset')res.setHeader('Set-Cookie',cookie('',0))
    return send(res,200,{ok:true})
   }
+  const signupRoute=/^\/api\/signup\/(player|organizer|admin)$/.exec(path)
+  if(signupRoute&&method==='POST'){
+   if(signupRoute[1]==='admin')return fail(403,'Admin accounts must be provisioned by the site owner.')
+   if(!firebase)return fail(503,'Firebase sign-up is not configured.')
+   const data=await jsonBody(req),email=asText(data.email,254).trim().toLowerCase(),password=asText(data.password,128)
+   if(!emailValid(email)||!passwordValid(password))return fail(400,'Enter a valid email and a password of 14 to 128 characters.')
+   limitAccountRequest(db,req,email)
+   const role=signupRoute[1]==='organizer'?'organizer':'captain'
+   if(db.prepare('SELECT 1 FROM account WHERE email=?').get(email))return fail(409,'This account cannot be created here. Try signing in or contact the site owner.')
+   let identity:Awaited<ReturnType<FirebaseAuth['register']>>
+   try{identity=await firebase.register(email,password)??await firebase.authenticate(email,password)}
+   catch{return fail(503,'Firebase sign-up is temporarily unavailable.')}
+   if(!identity||identity.email!==email||!registerFirebaseIdentity(db,role,identity))return fail(409,'Could not create that account. Check your details or contact the site owner.')
+   let verificationSent=false
+   if(!identity.verified){try{await identity.sendVerification();verificationSent=true}catch{/* Sign-in page can resend. */}}
+   return send(res,201,{verified:identity.verified,verificationSent})
+  }
   const loginRoute=/^\/api\/login(?:\/(player|organizer|admin))?$/.exec(path)
   if(loginRoute&&method==='POST'){
    const expected=portalRoles[loginRoute[1]??'player']
    const data=await jsonBody(req),email=asText(data.email,254).trim().toLowerCase(),password=asText(data.password,128)
    const now=Date.now()
-   tx(db,()=>{db.prepare('DELETE FROM login_attempt WHERE expires<=?').run(now)
-    const buckets=['ip:'+digest(req.socket.remoteAddress??'unknown'),'account:'+digest(email)]
-    for(const [i,bucket] of buckets.entries()){const a=db.prepare('SELECT hits FROM login_attempt WHERE bucket=?').get(bucket) as {hits:number}|undefined;if((a?.hits??0)>=(i===0?40:12))fail(429,'Try again later.')}
-    for(const bucket of buckets)db.prepare('INSERT INTO login_attempt VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1').run(bucket,now+15*60000)
+   limitAccountRequest(db,req,email,now)
+   const row=db.prepare(`SELECT a.id,a.email,a.password,${accountRole} AS kind,
+    f.uid AS firebaseUid FROM account a LEFT JOIN firebase_account f ON f.actor=a.id WHERE a.email=?`).get(email) as (Actor&{password:string;firebaseUid:string|null})|undefined
+   const usesFirebase=!!firebase&&expected!=='admin'
+   const verification=data.sendVerification===true
+   if(usesFirebase&&firebase){
+    let identity:Awaited<ReturnType<FirebaseAuth['authenticate']>>
+    try{identity=await firebase.authenticate(email,password)}catch{return fail(503,'Firebase sign-in is temporarily unavailable.')}
+    if(!identity||!row||row.kind!==expected||row.firebaseUid!==identity.uid||identity.email!==row.email)return fail(401,'Invalid credentials.')
+    if(verification){
+     if(!identity.verified){try{await identity.sendVerification()}catch{return fail(503,'The verification email could not be requested. Try again later.')}}
+     return send(res,200,{ok:true})
+    }
+    if(!identity.verified)return fail(403,'Verify your email before signing in. Use Send verification email below.')
+   }else{
+    if(verification)return fail(400,'Firebase email verification is not enabled here.')
+    if(!verifyPassword(password,row?.password)||!row||row.kind!==expected||row.firebaseUid)return fail(401,'Invalid credentials.')
+   }
+   if(!row)return fail(401,'Invalid credentials.')
+   const token=randomBytes(32).toString('hex'),sessionDigest=digest(token),age=usesFirebase?3600:duration
+   tx(db,()=>{
+    db.prepare('DELETE FROM session WHERE expires<=?').run(now)
+    db.prepare('INSERT INTO session VALUES(?,?,?)').run(sessionDigest,row.id,now+age*1000)
+    if(usesFirebase)db.prepare('INSERT INTO firebase_session VALUES(?)').run(sessionDigest)
    })
-   const row=db.prepare(`SELECT a.id,a.email,a.password,${accountRole} AS kind FROM account a WHERE a.email=?`).get(email) as (Actor&{password:string})|undefined
-   if(!verifyPassword(password,row?.password)||!row||row.kind!==expected)return fail(401,'Invalid credentials.')
-   const token=randomBytes(32).toString('hex')
-   tx(db,()=>{db.prepare('DELETE FROM session WHERE expires<=?').run(now);db.prepare('INSERT INTO session VALUES(?,?,?)').run(digest(token),row.id,now+duration*1000)})
-   res.setHeader('Set-Cookie',cookie(token,duration));return send(res,200,{email:row.email,kind:row.kind})
+   res.setHeader('Set-Cookie',cookie(token,age));return send(res,200,{email:row.email,kind:row.kind})
   }
-  const user=actor(db,req)
+  const user=actor(db,req,cookieName,!!firebase)
   if(path==='/api/session'&&method==='GET')return send(res,200,user?{email:user.email,kind:user.kind}:null)
   if(path==='/api/logout'&&method==='POST'){
    const token=req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith(cookieName+'='))?.slice(cookieName.length+1)
    if(token&&user)db.prepare('DELETE FROM session WHERE token=?').run(digest(token))
    res.setHeader('Set-Cookie',cookie('',0));return send(res,200,{ok:true})
+  }
+  if(path==='/api/organizer/verification'){
+   if(user?.kind!=='organizer')return fail(user?403:401,'Organizer access required.')
+   if(method==='GET')return send(res,200,organizerProfile(db,user.id)??null)
+   if(method==='POST'){
+    const data=await jsonBody(req)
+    try{
+     if(data.action==='start')return send(res,200,startProof(db,user.id,asText(data.method,10),asText(data.target,300)))
+     if(data.action==='check')return send(res,200,await checkDnsProof(db,user.id,dns))
+     if(data.action==='request-review')return send(res,200,requestOrgReview(db,user.id))
+    }catch(e){return fail(409,e instanceof Error?e.message:'Verification could not be updated.')}
+    return fail(400,'Unknown verification action.')
+   }
+  }
+  if(path==='/api/admin/organizer-verification'){
+   if(user?.kind!=='admin')return fail(user?403:401,'Admin access required.')
+   if(method==='GET')return send(res,200,listOrgReviews(db))
+   if(method==='POST'){
+    const data=await jsonBody(req)
+    try{decideOrgReview(db,user.id,asText(data.target,64),asText(data.decision,10),asText(data.note,240).trim())}
+    catch(e){return fail(409,e instanceof Error?e.message:'Review could not be saved.')}
+    return send(res,200,{ok:true})
+   }
   }
   if(path==='/api/admin/organizers'&&method==='GET'){
    if(user?.kind!=='admin')return fail(user?403:401,'Admin access required.')
@@ -107,7 +177,7 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
   if(path==='/api/events/create'&&method==='POST'){
    if(user?.kind!=='admin'&&user?.kind!=='organizer')return fail(user?403:401,'Staff access required.')
    const event=createEventFromPortal(db,user,await jsonBody(req))
-   if(!event)return fail(400,'Use an available event slug, a valid organizer, and a capacity from 2 to 100.')
+   if(!event)return fail(400,'Check the event fields. Starter organizers can create up to 3 events with up to 8 slots each.')
    return send(res,201,{id:event})
   }
   if(path==='/api/account/contact'&&(method==='GET'||method==='POST')){
@@ -128,13 +198,16 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
    const confirmed=!!db.prepare('SELECT 1 FROM verified_account WHERE actor=?').get(user.id)
    return send(res,200,contact?{...contact,verified:contact.channel==='email'&&confirmed}:null)
   }
-  if(path==='/api/events'&&method==='GET')return send(res,200,(db.prepare('SELECT * FROM event ORDER BY title').all() as EventRow[]).map(publicEvent))
+  if(path==='/api/events'&&method==='GET'){
+   const wanted=searchParams.get('event')
+   return send(res,200,(db.prepare('SELECT * FROM event ORDER BY title').all() as EventRow[]).filter(e=>listingStatus(db,e.id,e.owner).listed||user?.id===e.owner||wanted===e.id).map(e=>publicEvent(db,e)))
+  }
   const match=/^\/api\/events\/([a-z0-9-]+)(?:\/(workspace|action|proof|room|checkin-pass)(?:\/([a-zA-Z0-9-]+))?)?$/.exec(path)
   if(!match)return fail(404,'Not found.')
   const [,id,route,file]=match
   const e=loadEvent(db,id);if(!e)return fail(404,'Not found.')
   const {state,allowed}=decode(e)
-  if(!route&&method==='GET')return send(res,200,publicEvent(e))
+  if(!route&&method==='GET')return send(res,200,publicEvent(db,e))
   if(!user)return fail(401,'Sign in required.')
   const current=user!
   const owns=current.kind==='organizer'&&current.id===e.owner
@@ -146,7 +219,7 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
    const invitingSquad=incoming&&!incoming.accepted?state.squads.find(s=>!s.withdrawn&&s.id===incoming.squad_id):undefined
    const captainRole=squad?(squad.id===current.id?'primary':'alternate'):undefined
    const alternate=captainRole==='primary'&&!squad?.withdrawn?alternateOn(db,id,current.id):undefined
-   return send(res,200,{event:publicEvent(e),role:current.kind,squad,captainRole,alternate,invitation:invitingSquad?{squadName:invitingSquad.name}:undefined,squads:owns?state.squads:undefined,rooms,submissions:state.submissions.filter(r=>owns||r.squad===squad?.id).map(({proof,...r})=>({...r,hasProof:!!proof}))})
+   return send(res,200,{event:publicEvent(db,e),role:current.kind,squad,captainRole,alternate,invitation:invitingSquad?{squadName:invitingSquad.name}:undefined,squads:owns?state.squads:undefined,rooms,submissions:state.submissions.filter(r=>owns||r.squad===squad?.id).map(({proof,...r})=>({...r,hasProof:!!proof}))})
   }
   if(route==='room'&&method==='GET'&&file){
    const match=state.matches.find(m=>m.id===file)
@@ -166,7 +239,7 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
    const deliver=data.deliver===true
    const destination=deliver?db.prepare("SELECT address FROM delivery_contact WHERE actor=? AND channel='email' AND address=? AND EXISTS (SELECT 1 FROM verified_account WHERE actor=?)").get(current.id,current.email,current.id):undefined
    if(deliver&&(!mail||!destination))return fail(409,'A configured sender and a verified email contact are required.')
-   const token=randomBytes(32).toString('hex'),now=Date.now(),expires=now+30*60*1000
+   const token=randomBytes(8).toString('hex'),now=Date.now(),expires=now+30*60*1000
    tx(db,()=>{
     const latest=captainSquad(db,decode(loadEvent(db,id)!).state,id,current.id)
     if(!eligible(latest))return fail(403,'A verified active squad is required.')
@@ -189,11 +262,11 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
     }
     catch{db.prepare('DELETE FROM checkin_pass WHERE token=?').run(digest(token));return fail(503,'The email could not be sent. You can still show the pass on screen.')}
    }
-   return send(res,200,{url:link.href,expires,delivered:deliver})
+   return send(res,200,{url:link.href,code:token,expires,delivered:deliver})
   }
   if(route!=='action'||file||method!=='POST')return fail(404,'Not found.')
   const b=await jsonBody(req),action=asText(b.action,32)
-  const staff=['verify','review','publish','edit','release','move','fee','stream','add-match','release-room','hide-room','redeem-pass','event-settings']
+  const staff=['verify','review','publish','edit','release','move','fee','stream','add-match','release-room','hide-room','redeem-pass','event-settings','set-listing']
   const captain=['register','check-in','submit','withdraw','invite-alternate','accept-alternate','decline-alternate','revoke-alternate']
   if(staff.includes(action)&&!owns||captain.includes(action)&&current.kind!=='captain')return fail(403,'Not permitted for this event.')
   if(!staff.includes(action)&&!captain.includes(action))return fail(400,'Unknown action.')
@@ -205,6 +278,7 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
    try {
     switch(action){
      case 'register':
+      if(listingStatus(db,id,e.owner).managed&&!organizerVerified(db,e.owner)&&slots(old).filled>=trialCapacity)return fail(409,'This starter event has reached its registration limit.')
       if(alternateFor(db,id,current.id))return fail(409,'Respond to or leave the alternate captain assignment before creating a squad.')
       next=register(old,current.id,asText(b.name,32),asPlayers(b.players),allowed[0]);break
      case 'invite-alternate':{
@@ -251,9 +325,16 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
      case 'edit':target=asText(b.squad,64);next=updateRoster(old,target,asText(b.name,32),asPlayers(b.players));if(!eligible(next.squads.find(s=>s.id===target)))db.prepare('DELETE FROM checkin_pass WHERE event_id=? AND squad_id=?').run(id,target);break
      case 'release':target=asText(b.squad,64);next=withdraw(old,target,'Organizer',asText(b.reason,160));db.prepare('DELETE FROM alternate_captain WHERE event_id=? AND squad_id=?').run(id,target);db.prepare('DELETE FROM checkin_pass WHERE event_id=? AND squad_id=?').run(id,target);break
      case 'move':{target=asText(b.squad,64);const t=b.tier as Tier;if(!allowed.includes(t))return fail(400,'Invalid lobby tier.');next=moveSquad(old,target,t,asText(b.reason,160));break}
+     case 'set-listing':{
+      if(!listingStatus(db,id,e.owner).managed)return fail(409,'This event uses the existing listing rules.')
+      if(typeof b.listed!=='boolean'||(b.listed&&!organizerVerified(db,e.owner)))return fail(403,'Organizer verification is required before public listing.')
+      db.prepare('UPDATE organizer_listing SET listed=? WHERE event_id=?').run(b.listed?1:0,id)
+      next=old;target=id;break
+     }
      case 'event-settings':{
       const title=asText(b.title,80).trim(),organizer=asText(b.organizer,80).trim(),capacity=asNumber(b.capacity)
       if(!title||!organizer||capacity<2||capacity>100)return fail(400,'Enter a title, organizer name, and 2 to 100 slots.')
+      if(listingStatus(db,id,e.owner).managed&&!organizerVerified(db,e.owner)&&capacity>trialCapacity&&capacity>(old.capacity??0))return fail(403,'Starter events are limited to 8 slots.')
       if(capacity<slots(old).filled)return fail(409,'Capacity cannot be lower than the number of squads already registered.')
       db.prepare('UPDATE event SET title=?,organizer=? WHERE id=?').run(title,organizer,id)
       next={...old,capacity};target=id;break
@@ -269,8 +350,8 @@ export function createApp(db:Store,{origin,staticDir,mail}:{origin:string;static
       target=crypto.randomUUID();next={...old,matches:[...old.matches,{id:target,tier,title,map,time,status:'Scheduled'}]};break
      }
      case 'redeem-pass':{
-      const token=asText(b.token,64)
-      if(!tokenValid(token))return fail(400,'Invalid check-in pass.')
+      const token=asText(b.token,80).replace(/[\s-]/g,'').toLowerCase()
+      if(!/^(?:[a-f0-9]{16}|[a-f0-9]{64})$/.test(token))return fail(400,'Invalid check-in pass.')
       const pass=db.prepare('SELECT squad_id FROM checkin_pass WHERE token=? AND event_id=? AND expires>?').get(digest(token),id,Date.now())
       if(!pass)return fail(404,'This check-in pass is invalid, expired, or already used.')
       target=String(pass.squad_id)
