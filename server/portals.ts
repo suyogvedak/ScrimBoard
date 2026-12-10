@@ -9,7 +9,7 @@ export const accountRole = "CASE WHEN EXISTS (SELECT 1 FROM platform_admin p WHE
 export function organizerAccounts(db: Store) {
     return db.prepare("SELECT id,email FROM account WHERE kind='organizer' ORDER BY email").all()
 }
-export function createEventFromPortal(db: Store, user: Actor, data: Record<string, unknown>) {
+export function createEventFromPortal(db: Store, user: Actor, data: Record<string, unknown>, staffProfile?: { status: string }) {
     const slug = typeof data.slug === 'string' ? data.slug.trim().toLowerCase() : ''
     const title = typeof data.title === 'string' ? data.title.trim() : ''
     const organizer = typeof data.organizer === 'string' ? data.organizer.trim() : ''
@@ -19,7 +19,7 @@ export function createEventFromPortal(db: Store, user: Actor, data: Record<strin
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 64 || !title || title.length > 80 || !organizer || organizer.length > 80 || typeof capacity !== 'number' || !Number.isInteger(capacity) || capacity < 2 || capacity > 100 || !['open', 'tiered'].includes(String(format))) return null
     const allowed: Tier[] = format === 'open' ? ['Open'] : [...tiers]
     return tx(db, () => {
-        const profile = organizerProfile(db, owner)
+        const profile = staffProfile ?? organizerProfile(db, owner)
         if (profile && profile.status !== 'verified' && (capacity > trialCapacity || Number(db.prepare('SELECT count(*) AS count FROM event WHERE owner=?').get(owner)?.count) >= trialEvents)) return null
         const id = profile ? slug.slice(0, 28).replace(/-+$/, '') + '-' + randomBytes(16).toString('hex') : slug
         if (db.prepare('SELECT 1 FROM event WHERE id=?').get(id) || !organizerAccounts(db).some(row => row.id === owner)) return null
