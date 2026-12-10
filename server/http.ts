@@ -1,6 +1,9 @@
 import QRCode from 'qrcode'
 import { checkDnsProof, decideOrgReview, listOrgReviews, listingStatus, lookupTxt, organizerProfile, organizerVerified, requestOrgReview, startProof, trialCapacity, type TxtLookup } from './organizerVerification.ts'
 import { registerFirebaseIdentity, type FirebaseAuth } from './firebaseAuth.ts'
+import { isStaffSession, staffSessionSeconds, type StaffStore } from './postgresStaff.ts'
+import { postgresOrganizer } from './postgresOrganizer.ts'
+import { ensureStaffReference } from './staffReference.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -17,6 +20,7 @@ import { activeRooms, canJoinRoom, hideRoom, releaseRoom, roomDetails } from './
 class ApiError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status } }
 const fail = (code: number, msg: string): never => { throw new ApiError(code, msg) }
 const duration = 12 * 3600
+const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
 type Data = Record<string, unknown>
 const asText = (p: unknown, limit = 200): string => typeof p === 'string' && p.length <= limit ? p : fail(400, 'Invalid text field.')
 const asPlayers = (p: unknown): Player[] => Array.isArray(p) && p.length === 4 ? p.map(row => ({ name: asText(row?.name, 32).trim(), uid: asText(row?.uid, 20).trim(), verified: false })) : fail(400, 'Exactly four players are required.')
@@ -54,11 +58,12 @@ function actor(db: Store, req: IncomingMessage, cookieName: string, firebaseEnab
     return row
 }
 const decode = (e: EventRow) => ({ state: JSON.parse(e.state) as DB, allowed: JSON.parse(e.tiers) as Tier[] })
-function publicEvent(db: Store, e: EventRow) {
+function publicEvent(db: Store, e: EventRow, verified?: boolean) {
     const { state, allowed } = decode(e)
-    return { ...listingStatus(db, e.id, e.owner), id: e.id, title: e.title, organizer: e.organizer, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), moves: state.moves.map(({ reason, ...m }) => ({ ...m, name: state.squads.find(s => s.id === m.squad)?.name })), publishedAt: state.publishedAt }
+    return { ...listingStatus(db, e.id, e.owner, verified), id: e.id, title: e.title, organizer: e.organizer, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), moves: state.moves.map(({ reason, ...m }) => ({ ...m, name: state.squads.find(s => s.id === m.squad)?.name })), publishedAt: state.publishedAt }
 }
-export function createApp(db: Store, { origin, staticDir, mail, reviewMode = false, firebase, dns = lookupTxt }: { origin: string; staticDir?: string; mail?: Mailer; reviewMode?: boolean; firebase?: FirebaseAuth; dns?: TxtLookup }) {
+export function createApp(db: Store, { origin, staticDir, mail, reviewMode = false, firebase, staff, staffMail = mail, dns = lookupTxt }: { origin: string; staticDir?: string; mail?: Mailer; reviewMode?: boolean; firebase?: FirebaseAuth; staff?: StaffStore; staffMail?: Mailer; dns?: TxtLookup }) {
+    const org = staff ? postgresOrganizer(staff) : undefined
     const secure = new URL(origin).protocol === 'https:'
     const cookieName = reviewMode ? 'scrim_review_session' : 'scrim_session'
     const assets = new Map<string, { body: Buffer; type: string }>()
@@ -74,7 +79,18 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             const { pathname: path, searchParams } = new URL(req.url, origin); const method = req.method
             if (method === 'GET' && assets.has(path)) { const a = assets.get(path)!; res.writeHead(200, { 'Content-Type': a.type }); res.end(a.body); return }
             if (method === 'POST' && req.headers.origin !== origin) return fail(403, 'Origin not allowed.')
-            if (path === '/api/account/options' && method === 'GET') return send(res, 200, firebase ? { emailLinks: false, firebaseEmail: true } : { emailLinks: !!mail })
+            if (path === '/api/account/options' && method === 'GET') {
+                const options = firebase ? { emailLinks: false, firebaseEmail: true } : { emailLinks: !!mail }
+                return send(res, 200, staff ? { ...options, postgresStaff: true, organizerEmail: !!staffMail } : options)
+            }
+            if (staff && method === 'POST' && path === '/api/signup/organizer/verify') {
+                if (!staffMail) return fail(503, 'Organizer email verification is not configured.')
+                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, 128), code = asText(data.code, 64).trim().toLowerCase()
+                if (!emailValid(email) || !passwordValid(password)) return fail(400, 'Enter a valid email and password.')
+                limitAccountRequest(db, req, email)
+                if (!await staff.verifyEmail(email, password, code)) return fail(400, 'Invalid or expired verification code. Request a fresh code on this page.')
+                return send(res, 200, { verified: true, verificationSent: false })
+            }
             const accountRoute = /^\/api\/account\/(signup|reset)\/(request|complete)$/.exec(path)
             if (accountRoute && method === 'POST') {
                 if (!mail || firebase) return fail(503, 'Email sign-up and recovery are not configured.')
@@ -95,11 +111,20 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             const signupRoute = /^\/api\/signup\/(player|organizer|admin)$/.exec(path)
             if (signupRoute && method === 'POST') {
                 if (signupRoute[1] === 'admin') return fail(403, 'Admin accounts must be provisioned by the site owner.')
-                if (!firebase) return fail(503, 'Firebase sign-up is not configured.')
                 const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, 128)
                 if (!emailValid(email) || !passwordValid(password)) return fail(400, 'Enter a valid email and a password of 14 to 128 characters.')
                 limitAccountRequest(db, req, email)
                 const role = signupRoute[1] === 'organizer' ? 'organizer' : 'captain'
+                if (staff && role === 'organizer') {
+                    if (!staffMail) return fail(503, 'Organizer self-service signup needs a configured email sender. For local testing, ask the owner to provision an organizer.')
+                    if (db.prepare('SELECT 1 FROM account WHERE email=?').get(email)) return fail(409, 'This existing account needs owner migration or a different signup email.')
+                    const created = await staff.create({ email, password, kind: 'organizer', ownerApproved: false })
+                    const pending = created ?? await staff.pendingOrganizer(email)
+                    if (!pending) return fail(409, 'Could not create that account. Try signing in or contact the owner.')
+                    try { await staff.requestEmail(pending, staffMail) } catch { return fail(503, 'The email code could not be sent. Try requesting it again.') }
+                    return send(res, 201, { verified: false, verificationSent: true })
+                }
+                if (!firebase) return fail(503, 'Firebase sign-up is not configured.')
                 if (db.prepare('SELECT 1 FROM account WHERE email=?').get(email)) return fail(409, 'This account cannot be created here. Try signing in or contact the site owner.')
                 let identity: Awaited<ReturnType<FirebaseAuth['register']>>
                 try { identity = await firebase.register(email, password) ?? await firebase.authenticate(email, password) }
@@ -115,6 +140,16 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                 const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, 128)
                 const now = Date.now()
                 limitAccountRequest(db, req, email, now)
+                if (staff && expected !== 'captain') {
+                    if (!emailValid(email) || !passwordValid(password)) return fail(401, 'Invalid credentials.')
+                    const auth = await staff.authenticate(email, password, expected)
+                    if (!auth) return fail(401, 'Invalid credentials.')
+                    if (!auth.verified) return fail(403, 'Verify your organizer email from the organizer signup page.')
+                    ensureStaffReference(db, auth.actor)
+                    const token = await staff.startSession(auth.actor)
+                    res.setHeader('Set-Cookie', cookie(token, staffSessionSeconds))
+                    return send(res, 200, { email: auth.actor.email, kind: auth.actor.kind })
+                }
                 const row = db.prepare(`SELECT a.id,a.email,a.password,${accountRole} AS kind,
     f.uid AS firebaseUid FROM account a LEFT JOIN firebase_account f ON f.actor=a.id WHERE a.email=?`).get(email) as (Actor & { password: string; firebaseUid: string | null }) | undefined
                 const usesFirebase = !!firebase && expected !== 'admin'
@@ -141,43 +176,59 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                 })
                 res.setHeader('Set-Cookie', cookie(token, age)); return send(res, 200, { email: row.email, kind: row.kind })
             }
-            const user = actor(db, req, cookieName, !!firebase)
+            const raw = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
+            const storedActor = raw && staff && isStaffSession(raw) ? await staff.session(raw) : actor(db, req, cookieName, !!firebase)
+            const user = staff && storedActor?.kind !== 'captain' && !(raw && isStaffSession(raw)) ? undefined : storedActor
             if (path === '/api/session' && method === 'GET') return send(res, 200, user ? { email: user.email, kind: user.kind } : null)
             if (path === '/api/logout' && method === 'POST') {
                 const token = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
-                if (token && user) db.prepare('DELETE FROM session WHERE token=?').run(digest(token))
+                if (token && user) { if (staff && isStaffSession(token)) await staff.signOut(token); else db.prepare('DELETE FROM session WHERE token=?').run(digest(token)) }
                 res.setHeader('Set-Cookie', cookie('', 0)); return send(res, 200, { ok: true })
             }
             if (path === '/api/organizer/verification') {
                 if (user?.kind !== 'organizer') return fail(user ? 403 : 401, 'Organizer access required.')
-                if (method === 'GET') return send(res, 200, organizerProfile(db, user.id) ?? null)
+                if (method === 'GET') return send(res, 200, (org ? await org.profile(user.id) : organizerProfile(db, user.id)) ?? null)
                 if (method === 'POST') {
                     const data = await jsonBody(req)
                     try {
-                        if (data.action === 'start') return send(res, 200, startProof(db, user.id, asText(data.method, 10), asText(data.target, 300)))
-                        if (data.action === 'check') return send(res, 200, await checkDnsProof(db, user.id, dns))
-                        if (data.action === 'request-review') return send(res, 200, requestOrgReview(db, user.id))
+                        if (data.action === 'start') return send(res, 200, org ? await org.start(user.id, asText(data.method, 10), asText(data.target, 300)) : startProof(db, user.id, asText(data.method, 10), asText(data.target, 300)))
+                        if (data.action === 'check') return send(res, 200, org ? await org.check(user.id, dns) : await checkDnsProof(db, user.id, dns))
+                        if (data.action === 'request-review') return send(res, 200, org ? await org.request(user.id) : requestOrgReview(db, user.id))
                     } catch (e) { return fail(409, e instanceof Error ? e.message : 'Verification could not be updated.') }
                     return fail(400, 'Unknown verification action.')
                 }
             }
             if (path === '/api/admin/organizer-verification') {
                 if (user?.kind !== 'admin') return fail(user ? 403 : 401, 'Admin access required.')
-                if (method === 'GET') return send(res, 200, listOrgReviews(db))
+                if (method === 'GET') return send(res, 200, org ? await org.list() : listOrgReviews(db))
                 if (method === 'POST') {
                     const data = await jsonBody(req)
-                    try { decideOrgReview(db, user.id, asText(data.target, 64), asText(data.decision, 10), asText(data.note, 240).trim()) }
+                    try {
+                        const target = asText(data.target, 64), decision = asText(data.decision, 10), note = asText(data.note, 240).trim()
+                        if (org) { await org.decide(user.id, target, decision, note); if (decision === 'revoke') db.prepare('UPDATE organizer_listing SET listed=0 WHERE event_id IN (SELECT id FROM event WHERE owner=?)').run(target) }
+                        else decideOrgReview(db, user.id, target, decision, note)
+                    }
                     catch (e) { return fail(409, e instanceof Error ? e.message : 'Review could not be saved.') }
                     return send(res, 200, { ok: true })
                 }
             }
             if (path === '/api/admin/organizers' && method === 'GET') {
                 if (user?.kind !== 'admin') return fail(user ? 403 : 401, 'Admin access required.')
-                return send(res, 200, organizerAccounts(db))
+                return send(res, 200, staff ? await staff.organizerList((searchParams.get('q') ?? '').trim().toLowerCase().slice(0, 254)) : organizerAccounts(db).filter(r => String(r.email).toLowerCase().startsWith((searchParams.get('q') ?? '').trim().toLowerCase()) || r.id === searchParams.get('q')).slice(0, 50))
             }
             if (path === '/api/events/create' && method === 'POST') {
                 if (user?.kind !== 'admin' && user?.kind !== 'organizer') return fail(user ? 403 : 401, 'Staff access required.')
-                const event = createEventFromPortal(db, user, await jsonBody(req))
+                const data = await jsonBody(req)
+                const owner = user.kind === 'organizer' ? user.id : data.owner
+                if (org && (typeof owner !== 'string' || !isUuid(owner))) return fail(400, 'Choose an organizer.')
+                const profile = org ? await org.profile(String(owner)) : undefined
+                if (org && !profile) return fail(400, 'Choose an organizer with a PostgreSQL account.')
+                if (staff && typeof owner === 'string') {
+                    const found = await staff.staffOrganizer(owner)
+                    if (!found) return fail(400, 'Choose a verified organizer account.')
+                    ensureStaffReference(db, found)
+                }
+                const event = createEventFromPortal(db, user, data, profile)
                 if (!event) return fail(400, 'Check the event fields. Starter organizers can create up to 3 events with up to 8 slots each.')
                 return send(res, 201, { id: event })
             }
@@ -201,14 +252,17 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             }
             if (path === '/api/events' && method === 'GET') {
                 const wanted = searchParams.get('event')
-                return send(res, 200, (db.prepare('SELECT * FROM event ORDER BY title').all() as EventRow[]).filter(e => listingStatus(db, e.id, e.owner).listed || user?.id === e.owner || wanted === e.id).map(e => publicEvent(db, e)))
+                const events = db.prepare('SELECT * FROM event ORDER BY title').all() as EventRow[]
+                const verified = org ? await org.verified([...new Set(events.map(e => e.owner).filter(isUuid))]) : undefined
+                return send(res, 200, events.filter(e => listingStatus(db, e.id, e.owner, verified?.has(e.owner)).listed || user?.id === e.owner || wanted === e.id).map(e => publicEvent(db, e, verified?.has(e.owner))))
             }
             const match = /^\/api\/events\/([a-z0-9-]+)(?:\/(workspace|action|proof|room|checkin-pass)(?:\/([a-zA-Z0-9-]+))?)?$/.exec(path)
             if (!match) return fail(404, 'Not found.')
             const [, id, route, file] = match
             const e = loadEvent(db, id); if (!e) return fail(404, 'Not found.')
             const { state, allowed } = decode(e)
-            if (!route && method === 'GET') return send(res, 200, publicEvent(db, e))
+            const verifiedOwner = org ? isUuid(e.owner) && (await org.verified([e.owner])).has(e.owner) : organizerVerified(db, e.owner)
+            if (!route && method === 'GET') return send(res, 200, publicEvent(db, e, verifiedOwner))
             if (!user) return fail(401, 'Sign in required.')
             const current = user!
             const owns = current.kind === 'organizer' && current.id === e.owner
@@ -220,7 +274,7 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                 const invitingSquad = incoming && !incoming.accepted ? state.squads.find(s => !s.withdrawn && s.id === incoming.squad_id) : undefined
                 const captainRole = squad ? (squad.id === current.id ? 'primary' : 'alternate') : undefined
                 const alternate = captainRole === 'primary' && !squad?.withdrawn ? alternateOn(db, id, current.id) : undefined
-                return send(res, 200, { event: publicEvent(db, e), role: current.kind, squad, captainRole, alternate, invitation: invitingSquad ? { squadName: invitingSquad.name } : undefined, squads: owns ? state.squads : undefined, rooms, submissions: state.submissions.filter(r => owns || r.squad === squad?.id).map(({ proof, ...r }) => ({ ...r, hasProof: !!proof })) })
+                return send(res, 200, { event: publicEvent(db, e, verifiedOwner), role: current.kind, squad, captainRole, alternate, invitation: invitingSquad ? { squadName: invitingSquad.name } : undefined, squads: owns ? state.squads : undefined, rooms, submissions: state.submissions.filter(r => owns || r.squad === squad?.id).map(({ proof, ...r }) => ({ ...r, hasProof: !!proof })) })
             }
             if (route === 'room' && method === 'GET' && file) {
                 const match = state.matches.find(m => m.id === file)
@@ -267,10 +321,10 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             }
             if (route !== 'action' || file || method !== 'POST') return fail(404, 'Not found.')
             const b = await jsonBody(req), action = asText(b.action, 32)
-            const staff = ['verify', 'review', 'publish', 'edit', 'release', 'move', 'fee', 'stream', 'add-match', 'release-room', 'hide-room', 'redeem-pass', 'event-settings', 'set-listing']
+            const staffActions = ['verify', 'review', 'publish', 'edit', 'release', 'move', 'fee', 'stream', 'add-match', 'release-room', 'hide-room', 'redeem-pass', 'event-settings', 'set-listing']
             const captain = ['register', 'check-in', 'submit', 'withdraw', 'invite-alternate', 'accept-alternate', 'decline-alternate', 'revoke-alternate']
-            if (staff.includes(action) && !owns || captain.includes(action) && current.kind !== 'captain') return fail(403, 'Not permitted for this event.')
-            if (!staff.includes(action) && !captain.includes(action)) return fail(400, 'Unknown action.')
+            if (staffActions.includes(action) && !owns || captain.includes(action) && current.kind !== 'captain') return fail(403, 'Not permitted for this event.')
+            if (!staffActions.includes(action) && !captain.includes(action)) return fail(400, 'Unknown action.')
             const proof = action === 'submit' ? parseProof(b.proof) : null
             const revision = tx(db, () => {
                 const latest = loadEvent(db, id)!; const { state: old } = decode(latest)
@@ -279,7 +333,7 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                 try {
                     switch (action) {
                         case 'register':
-                            if (listingStatus(db, id, e.owner).managed && !organizerVerified(db, e.owner) && slots(old).filled >= trialCapacity) return fail(409, 'This starter event has reached its registration limit.')
+                            if (listingStatus(db, id, e.owner, verifiedOwner).managed && !verifiedOwner && slots(old).filled >= trialCapacity) return fail(409, 'This starter event has reached its registration limit.')
                             if (alternateFor(db, id, current.id)) return fail(409, 'Respond to or leave the alternate captain assignment before creating a squad.')
                             next = register(old, current.id, asText(b.name, 32), asPlayers(b.players), allowed[0]); break
                         case 'invite-alternate': {
@@ -328,14 +382,14 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                         case 'move': { target = asText(b.squad, 64); const t = b.tier as Tier; if (!allowed.includes(t)) return fail(400, 'Invalid lobby tier.'); next = moveSquad(old, target, t, asText(b.reason, 160)); break }
                         case 'set-listing': {
                             if (!listingStatus(db, id, e.owner).managed) return fail(409, 'This event uses the existing listing rules.')
-                            if (typeof b.listed !== 'boolean' || (b.listed && !organizerVerified(db, e.owner))) return fail(403, 'Organizer verification is required before public listing.')
+                            if (typeof b.listed !== 'boolean' || (b.listed && !verifiedOwner)) return fail(403, 'Organizer verification is required before public listing.')
                             db.prepare('UPDATE organizer_listing SET listed=? WHERE event_id=?').run(b.listed ? 1 : 0, id)
                             next = old; target = id; break
                         }
                         case 'event-settings': {
                             const title = asText(b.title, 80).trim(), organizer = asText(b.organizer, 80).trim(), capacity = asNumber(b.capacity)
                             if (!title || !organizer || capacity < 2 || capacity > 100) return fail(400, 'Enter a title, organizer name, and 2 to 100 slots.')
-                            if (listingStatus(db, id, e.owner).managed && !organizerVerified(db, e.owner) && capacity > trialCapacity && capacity > (old.capacity ?? 0)) return fail(403, 'Starter events are limited to 8 slots.')
+                            if (listingStatus(db, id, e.owner, verifiedOwner).managed && !verifiedOwner && capacity > trialCapacity && capacity > (old.capacity ?? 0)) return fail(403, 'Starter events are limited to 8 slots.')
                             if (capacity < slots(old).filled) return fail(409, 'Capacity cannot be lower than the number of squads already registered.')
                             db.prepare('UPDATE event SET title=?,organizer=? WHERE id=?').run(title, organizer, id)
                             next = { ...old, capacity }; target = id; break
