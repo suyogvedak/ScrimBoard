@@ -5,7 +5,7 @@ import { tx, type Store } from './store.ts'
 
 export const trialCapacity = 8
 export const trialEvents = 3
-type Profile = { actor: string; status: 'starter' | 'pending' | 'verified' | 'rejected'; method: string; target: string; proof: string; expires: number; checked: number; note: string }
+export type Profile = { actor: string; status: 'starter' | 'pending' | 'verified' | 'rejected'; method: string; target: string; proof: string; expires: number; checked: number; note: string }
 export function organizerProfile(db: Store, actor: string) {
     return db.prepare('SELECT * FROM organizer_profile WHERE actor=?').get(actor) as Profile | undefined
 }
@@ -14,6 +14,21 @@ export function addOrganizerProfile(db: Store, actor: string) {
 }
 export function organizerManaged(db: Store, actor: string) { return !!organizerProfile(db, actor) }
 export function organizerVerified(db: Store, actor: string) { return organizerProfile(db, actor)?.status === 'verified' }
+export function proofTarget(method: string, input: string) {
+    let target: string
+    if (method === 'dns') {
+        target = domainToASCII(input.trim().toLowerCase().replace(/\.$/, ''))
+        if (target.length > 220 || ! /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(target) || /\.(?:localhost|local|test|invalid|example|internal|onion|lan|corp)$/.test(target)) throw Error('Enter a public hostname you control, without https://.')
+    } else if (method === 'manual') {
+        let url: URL
+        try { url = new URL(input) } catch { throw Error('Enter a public HTTPS page for the group.') }
+        if (url.protocol !== 'https:' || url.username || url.password || url.port || !url.hostname.includes('.') || url.hostname.startsWith('[')) throw Error('Enter a public HTTPS page for the group.')
+        url.hash = ''; url.search = ''
+        target = url.href
+        if (target.length > 300) throw Error('The link is too long.')
+    } else throw Error('Choose a verification method.')
+    return target
+}
 export function startProof(db: Store, actor: string, method: string, input: string) {
     return tx(db, () => {
         const profile = organizerProfile(db, actor)
@@ -21,18 +36,7 @@ export function startProof(db: Store, actor: string, method: string, input: stri
         if (profile.status === 'verified' || profile.status === 'pending') throw Error('Ask an admin to reopen your existing verification before switching proof.')
         const now = Date.now()
         if (profile.expires > now && profile.expires - 24 * 3600 * 1000 + 30_000 > now) throw Error('Wait 30 seconds before issuing another code.')
-        let target: string
-        if (method === 'dns') {
-            target = domainToASCII(input.trim().toLowerCase().replace(/\.$/, ''))
-            if (target.length > 220 || ! /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(target) || /\.(?:localhost|local|test|invalid|example|internal|onion|lan|corp)$/.test(target)) throw Error('Enter a public hostname you control, without https://.')
-        } else if (method === 'manual') {
-            let url: URL
-            try { url = new URL(input) } catch { throw Error('Enter a public HTTPS page for the group.') }
-            if (url.protocol !== 'https:' || url.username || url.password || url.port || !url.hostname.includes('.') || url.hostname.startsWith('[')) throw Error('Enter a public HTTPS page for the group.')
-            url.hash = ''; url.search = ''
-            target = url.href
-            if (target.length > 300) throw Error('The link is too long.')
-        } else throw Error('Choose a verification method.')
+        const target = proofTarget(method, input)
         const proof = 'scrimboard-' + randomBytes(20).toString('hex')
         db.prepare("UPDATE organizer_profile SET status='starter',method=?,target=?,proof=?,expires=?,checked=0,note='' WHERE actor=?").run(method, target, proof, now + 24 * 3600 * 1000, actor)
         return organizerProfile(db, actor)
@@ -80,7 +84,7 @@ export function decideOrgReview(db: Store, admin: string, actor: string, decisio
         if (decision === 'revoke') db.prepare('UPDATE organizer_listing SET listed=0 WHERE event_id IN (SELECT id FROM event WHERE owner=?)').run(actor)
     })
 }
-export function listingStatus(db: Store, event: string, owner: string) {
+export function listingStatus(db: Store, event: string, owner: string, verified = organizerVerified(db, owner)) {
     const row = db.prepare('SELECT listed FROM organizer_listing WHERE event_id=?').get(event)
-    return row ? { managed: true, listed: row.listed === 1 && organizerVerified(db, owner), verifiedOrganizer: organizerVerified(db, owner) } : { managed: false, listed: true, verifiedOrganizer: false }
+    return row ? { managed: true, listed: row.listed === 1 && verified, verifiedOrganizer: verified } : { managed: false, listed: true, verifiedOrganizer: false }
 }
