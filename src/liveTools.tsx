@@ -4,13 +4,19 @@ import type { QRCodeToDataURLOptions } from 'qrcode'
 type Call = <T>(path: string, body?: object) => Promise<T>
 type Contact = { channel: 'email' | 'phone'; address: string; verified: boolean }
 type Pass = { url: string; code: string; expires: number; delivered: boolean }
-type Organizer = { id: string; email: string }
+type Organizer = { id: string; email: string; status?: string }
 type Mode = 'captain' | 'organizer' | 'admin'
 export const portals = [['/login/player', 'Player / captain'], ['/login/organizer', 'Organizer'], ['/login/admin', 'Platform admin']] as const
 
 export function EventSetup({ role, api, onCreated }: { role: Mode; api: Call; onCreated: (id: string) => Promise<void> }) {
     const [people, setPeople] = useState<Organizer[]>([]), [note, setNote] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(false)
-    useEffect(() => { if (role === 'admin') void api<Organizer[]>('admin/organizers').then(setPeople).catch(() => { setError(true); setNote('Could not load organizer accounts.') }) }, [role])
+    const [search, setSearch] = useState('')
+    useEffect(() => {
+        if (role !== 'admin') return
+        let canceled = false
+        const timer = setTimeout(() => void api<Organizer[]>('admin/organizers?' + new URLSearchParams({ q: search })).then(rows => { if (!canceled) setPeople(rows) }).catch(() => { if (!canceled) { setError(true); setNote('Could not load organizer accounts.') } }), 200)
+        return () => { canceled = true; clearTimeout(timer) }
+    }, [role, search])
     async function create(e: FormEvent<HTMLFormElement>) {
         e.preventDefault(); const form = e.currentTarget, fields = Object.fromEntries(new FormData(form))
         setBusy(true); setNote(''); setError(false)
@@ -19,10 +25,11 @@ export function EventSetup({ role, api, onCreated }: { role: Mode; api: Call; on
     }
     return <section className="card pad workspace-panel"><h2>{role === 'admin' ? 'Platform admin · Event setup' : 'Create an event'}</h2>
         <p>{role === 'admin' ? 'Assign an event to a provisioned organizer. Private match evidence stays with the event organizer.' : 'Create a free event and configure its matches from the workspace.'}</p>
+        {role === 'admin' && <label>Find an organizer by email or account ID<input type="search" value={search} onChange={e => { setPeople([]); setSearch(e.target.value) }} maxLength={254} /></label>}
         <form className="stack" onSubmit={create}>
             <div className="form-row"><label>Event title<input name="title" required maxLength={80} /></label><label>Event URL name<input name="slug" required maxLength={64} placeholder="campus-cup" /></label></div>
             <label>Organization display name<input name="organizer" required maxLength={80} /></label>
-            {role === 'admin' && <label><span id="assigned-owner">Organizer account</span><select name="owner" aria-labelledby="assigned-owner" required><option value="">Choose an organizer</option>{people.map(p => <option key={p.id} value={p.id}>{p.email}</option>)}</select></label>}
+            {role === 'admin' && <label><span id="assigned-owner">Organizer account</span><select name="owner" aria-labelledby="assigned-owner" required><option value="">Choose an organizer</option>{people.map(p => <option key={p.id} value={p.id}>{p.email}{p.status ? ' · ' + p.status : ''}</option>)}</select></label>}
             <div className="form-row"><label><span id="event-format">Format</span><select name="format" aria-labelledby="event-format"><option value="open">Open</option><option value="tiered">T1 / T2 / T3</option></select></label><label>Slot capacity<input name="capacity" type="number" min="2" max="100" defaultValue="16" required /></label></div>
             <button className="primary" disabled={busy || role === 'admin' && !people.length}>Create event</button></form>
         {note && <p role={error ? 'alert' : 'status'}>{note}</p>}</section>
