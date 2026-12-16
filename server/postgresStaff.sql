@@ -15,12 +15,28 @@ CREATE TABLE IF NOT EXISTS scrimboard.staff_session (
   actor uuid NOT NULL REFERENCES scrimboard.staff_account(id) ON DELETE CASCADE,
   expires_at timestamptz NOT NULL
 );
+ALTER TABLE scrimboard.staff_account ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 0;
+ALTER TABLE scrimboard.staff_session ADD COLUMN IF NOT EXISTS session_version integer NOT NULL DEFAULT 0;
+ALTER TABLE scrimboard.staff_account ADD COLUMN IF NOT EXISTS firebase_project text;
+ALTER TABLE scrimboard.staff_account ADD COLUMN IF NOT EXISTS firebase_uid text;
+CREATE UNIQUE INDEX IF NOT EXISTS staff_firebase_identity ON scrimboard.staff_account(firebase_project,firebase_uid) WHERE firebase_uid IS NOT NULL;
 CREATE INDEX IF NOT EXISTS staff_session_expiry ON scrimboard.staff_session(expires_at);
 CREATE TABLE IF NOT EXISTS scrimboard.staff_email_challenge (
   token_hash text PRIMARY KEY CHECK (token_hash ~ '^[0-9a-f]{64}$'),
   actor uuid NOT NULL REFERENCES scrimboard.staff_account(id) ON DELETE CASCADE,
   expires_at timestamptz NOT NULL,
   UNIQUE (actor)
+);
+CREATE TABLE IF NOT EXISTS scrimboard.organizer_password_reset (
+  actor uuid PRIMARY KEY REFERENCES scrimboard.staff_account(id) ON DELETE CASCADE,
+  token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scrimboard.organizer_signup_challenge (
+  email text PRIMARY KEY CHECK (length(email) <= 254 AND email = lower(email)),
+  token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  legacy_actor uuid,
+  expires_at timestamptz NOT NULL
 );
 CREATE TABLE IF NOT EXISTS scrimboard.organizer_profile (
   actor uuid PRIMARY KEY,
