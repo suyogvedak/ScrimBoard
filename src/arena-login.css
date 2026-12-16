@@ -1,0 +1,210 @@
+/* Arena View is confined to the signed-out login portals. */
+.sb-arena-login {
+    padding-block: clamp(22px, 4vw, 55px) 0;
+}
+
+.sb-arena-stage {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(345px, 420px);
+    align-items: center;
+    min-height: 550px;
+    padding: clamp(22px, 3.2vw, 42px);
+    border: 1px solid #35464b;
+    border-radius: 20px;
+    background: #0d171b;
+}
+
+.sb-arena-scene {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.sb-arena-scene img {
+    display: block;
+    width: 76%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 44% 53%;
+}
+
+.sb-arena-scene::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, #0d171b0a 13%, #0d171b33 35%, #0d171b 76%),
+        linear-gradient(0deg, #0d171b77, transparent 45%);
+}
+
+.sb-arena-card {
+    grid-column: 2;
+    min-width: 0;
+    padding: clamp(20px, 3vw, 34px);
+    background: #10191df7;
+    border-color: #3b4c52;
+    box-shadow: 0 20px 55px #04080a66;
+    overflow-wrap: anywhere;
+}
+
+.sb-arena-portals {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+    margin-bottom: 24px;
+}
+
+.sb-arena-portals a {
+    display: grid;
+    place-items: center;
+    min-height: 44px;
+    padding: 5px 4px;
+    border: 1px solid #465a60;
+    border-radius: 999px;
+    color: var(--sb-ink);
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.sb-arena-portals a:hover {
+    border-color: var(--accent);
+}
+
+.sb-arena-portals a[aria-current="page"] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+.sb-arena-card h1 {
+    margin: 0 0 8px;
+    font-size: clamp(28px, 3vw, 37px);
+    letter-spacing: -.045em;
+}
+
+.sb-arena-summary {
+    margin: 0 0 18px;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.sb-arena-card form>.primary {
+    width: 100%;
+    margin-top: 4px;
+    min-height: 46px;
+    font-weight: 800;
+    font-size: 15px;
+}
+
+.sb-arena-card form+button {
+    margin-top: 3px;
+}
+
+.sb-arena-card form>button.secondary[value="firebase-verify"],
+.sb-arena-card form+button.secondary {
+    min-height: 44px;
+    justify-self: start;
+    padding-inline: 0;
+    border-color: transparent;
+    background: transparent;
+    color: #d0dddb;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+}
+
+.sb-arena-card form>button.secondary[value="firebase-verify"]:hover:not(:disabled),
+.sb-arena-card form+button.secondary:hover:not(:disabled) {
+    background: transparent;
+    color: var(--accent);
+}
+
+.sb-arena-card p:last-child {
+    margin-bottom: 0;
+}
+
+.sb-arena-card .sb-notice {
+    margin-block: 14px 0;
+}
+
+.sb-arena-password {
+    display: grid;
+    gap: 5px;
+}
+
+.sb-arena-password>div {
+    position: relative;
+}
+
+.sb-site .sb-arena-password input[name="password"] {
+    width: 100%;
+    padding-inline-end: 49px;
+}
+
+.sb-arena-password button {
+    position: absolute;
+    inset: 0 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    border: 0;
+    border-radius: 8px;
+    color: #c5d4d4;
+    background: transparent;
+}
+
+.sb-arena-password button:hover {
+    color: var(--accent);
+}
+
+.sb-site .sb-arena-password button:focus-visible {
+    outline-offset: -4px;
+}
+
+@media (max-width: 760px) {
+    .sb-arena-stage {
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: center;
+        min-height: auto;
+        padding: 34px 18px 18px;
+    }
+
+    .sb-arena-scene img {
+        width: 100%;
+        height: 350px;
+        object-position: 45% 35%;
+    }
+
+    .sb-arena-scene::after {
+        background: linear-gradient(180deg, #0d171b22, #0d171b 330px);
+    }
+
+    .sb-arena-card {
+        grid-column: 1;
+        width: min(100%, 440px);
+    }
+}
+
+@media (max-width: 420px) {
+    .sb-arena-stage {
+        padding: 26px 8px 8px;
+        border-radius: 15px;
+    }
+
+    .sb-arena-card {
+        padding: 16px;
+    }
+
+    .sb-arena-portals {
+        margin-bottom: 18px;
+        gap: 5px;
+    }
+
+    .sb-arena-portals a {
+        font-size: 12px;
+    }
+}
