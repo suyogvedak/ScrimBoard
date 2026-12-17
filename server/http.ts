@@ -1,6 +1,6 @@
 import QRCode from 'qrcode'
 import { checkDnsProof, decideOrgReview, listOrgReviews, listingStatus, lookupTxt, organizerProfile, organizerVerified, requestOrgReview, startProof, trialCapacity, type TxtLookup } from './organizerVerification.ts'
-import { registerFirebaseIdentity, type FirebaseAuth } from './firebaseAuth.ts'
+import { allowFirebasePlayerReset, registerFirebaseIdentity, resolveFirebasePlayer, type FirebaseAuth } from './firebaseAuth.ts'
 import { isStaffSession, staffSessionSeconds, type StaffStore } from './postgresStaff.ts'
 import { postgresOrganizer } from './postgresOrganizer.ts'
 import { ensureStaffReference } from './staffReference.ts'
@@ -39,13 +39,18 @@ async function jsonBody(req: IncomingMessage): Promise<Data> {
     for await (const chunk of req) { size += chunk.length; if (size > 500000) return fail(413, 'Request too large.'); chunks.push(chunk) }
     try { const v = JSON.parse(Buffer.concat(chunks).toString()); if (!v || typeof v !== 'object' || Array.isArray(v)) return fail(400, 'Expected an object.'); return v } catch { return fail(400, 'Invalid JSON.') }
 }
-function limitAccountRequest(db: Store, req: IncomingMessage, email: string, now = Date.now()) {
+function limitAccountRequest(db: Store, req: IncomingMessage, email: string, now = Date.now(), scope = '') {
     tx(db, () => {
         db.prepare('DELETE FROM login_attempt WHERE expires<=?').run(now)
-        const buckets = ['ip:' + digest(req.socket.remoteAddress ?? 'unknown'), 'account:' + digest(email)]
+        const prefix = scope ? scope + ':' : ''
+        const buckets = [prefix + 'ip:' + digest(req.socket.remoteAddress ?? 'unknown'), prefix + 'account:' + digest(email)]
         for (const [i, bucket] of buckets.entries()) { const a = db.prepare('SELECT hits FROM login_attempt WHERE bucket=?').get(bucket) as { hits: number } | undefined; if ((a?.hits ?? 0) >= (i === 0 ? 40 : 12)) fail(429, 'Try again later.') }
         for (const bucket of buckets) db.prepare('INSERT INTO login_attempt VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1').run(bucket, now + 15 * 60000)
     })
+}
+function legacyOrganizerRecord(db: Store, email: string) {
+    return db.prepare(`SELECT a.id,a.email,a.password,${accountRole} AS kind,f.uid AS firebaseUid
+  FROM account a LEFT JOIN firebase_account f ON f.actor=a.id WHERE a.email=?`).get(email) as (Actor & { password: string; firebaseUid: string | null }) | undefined
 }
 function actor(db: Store, req: IncomingMessage, cookieName: string, firebaseEnabled: boolean): Actor | undefined {
     const raw = req.headers.cookie?.split(';').map(x => x.trim()).find(x => x.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
@@ -62,12 +67,12 @@ function publicEvent(db: Store, e: EventRow, verified?: boolean) {
     const { state, allowed } = decode(e)
     return { ...listingStatus(db, e.id, e.owner, verified), id: e.id, title: e.title, organizer: e.organizer, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), moves: state.moves.map(({ reason, ...m }) => ({ ...m, name: state.squads.find(s => s.id === m.squad)?.name })), publishedAt: state.publishedAt }
 }
-export function createApp(db: Store, { origin, staticDir, mail, reviewMode = false, firebase, staff, staffMail = mail, dns = lookupTxt }: { origin: string; staticDir?: string; mail?: Mailer; reviewMode?: boolean; firebase?: FirebaseAuth; staff?: StaffStore; staffMail?: Mailer; dns?: TxtLookup }) {
+export function createApp(db: Store, { origin, staticDir, mail, reviewMode = false, firebase, organizerFirebase, staff, staffMail = mail, staffPostgresRequired = false, dns = lookupTxt }: { origin: string; staticDir?: string; mail?: Mailer; reviewMode?: boolean; firebase?: FirebaseAuth; organizerFirebase?: { project: string; auth: FirebaseAuth }; staff?: StaffStore; staffMail?: Mailer; staffPostgresRequired?: boolean; dns?: TxtLookup }) {
     const org = staff ? postgresOrganizer(staff) : undefined
     const secure = new URL(origin).protocol === 'https:'
     const cookieName = reviewMode ? 'scrim_review_session' : 'scrim_session'
     const assets = new Map<string, { body: Buffer; type: string }>()
-    if (staticDir) { const html = readFileSync(join(staticDir, 'index.html')); for (const route of ['/', '/workspace', '/preview', ...Object.values(portalPath), '/signup/player', '/signup/organizer', '/signup/admin']) assets.set(route, { body: html, type: 'text/html; charset=utf-8' }); for (const file of readdirSync(join(staticDir, 'assets'))) { if (/^[a-zA-Z0-9_.-]+\.(js|css)$/.test(file)) assets.set('/assets/' + file, { body: readFileSync(join(staticDir, 'assets', file)), type: file.endsWith('.js') ? 'text/javascript' : 'text/css' }) } }
+    if (staticDir) { const html = readFileSync(join(staticDir, 'index.html')); for (const route of ['/', '/events', '/standings', '/watch', '/workspace', '/preview', ...Object.values(portalPath), '/signup/player', '/signup/organizer', '/signup/admin']) assets.set(route, { body: html, type: 'text/html; charset=utf-8' }); for (const file of readdirSync(join(staticDir, 'assets'))) { if (/^[a-zA-Z0-9_.-]+\.(js|css)$/.test(file)) assets.set('/assets/' + file, { body: readFileSync(join(staticDir, 'assets', file)), type: file.endsWith('.js') ? 'text/javascript' : 'text/css' }) } }
     const send = (res: ServerResponse, code: number, data: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)) }
     const cookie = (token: string, age: number) => cookieName + '=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + age + (secure ? '; Secure' : '')
     return createServer(async (req, res) => {
@@ -80,15 +85,80 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             if (method === 'GET' && assets.has(path)) { const a = assets.get(path)!; res.writeHead(200, { 'Content-Type': a.type }); res.end(a.body); return }
             if (method === 'POST' && req.headers.origin !== origin) return fail(403, 'Origin not allowed.')
             if (path === '/api/account/options' && method === 'GET') {
-                const options = firebase ? { emailLinks: false, firebaseEmail: true } : { emailLinks: !!mail }
-                return send(res, 200, staff ? { ...options, postgresStaff: true, organizerEmail: !!staffMail } : options)
+                const options = firebase ? { emailLinks: false, firebaseEmail: true, ...(firebase.requestPasswordReset ? { firebasePasswordReset: true } : {}) } : { emailLinks: !!mail }
+                return send(res, 200, { ...options, ...(staff ? { postgresStaff: true, organizerEmail: !!staffMail, organizerFirebase: !!organizerFirebase } : {}), ...(staffPostgresRequired ? { staffPostgresRequired: true } : {}) })
+            }
+            if (path === '/api/account/player/reset/request' && method === 'POST') {
+                const reset = firebase?.requestPasswordReset?.bind(firebase)
+                if (!reset) return fail(503, 'Firebase Player password reset is not configured.')
+                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase()
+                if (!emailValid(email)) return fail(400, 'Enter a valid email address.')
+                if (allowFirebasePlayerReset(db, req.socket.remoteAddress ?? 'unknown', email)) {
+                    // Let Firebase send its hosted reset link. Return the same response for
+                    // registered, missing, provider-rejected and throttled requests.
+                    void Promise.resolve().then(() => reset(email)).catch(() => console.error('ScrimBoard Player password reset mail could not be requested.'))
+                }
+                return send(res, 202, { ok: true })
+            }
+            if (path === '/api/organizer/firebase/reset' && method === 'POST') {
+                const reset = organizerFirebase?.auth.requestPasswordReset
+                if (!staff || !reset) return fail(503, 'Organizer Firebase password reset is not configured.')
+                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase()
+                if (!emailValid(email)) return fail(400, 'Enter a valid email address.')
+                if (allowFirebasePlayerReset(db, req.socket.remoteAddress ?? 'unknown', email, Date.now(), 'organizer')) {
+                    void Promise.resolve().then(() => reset(email)).catch(() => console.error('Organizer Firebase reset email could not be requested.'))
+                }
+                return send(res, 202, { ok: true })
+            }
+            if (path === '/api/organizer/firebase/link' && method === 'POST') {
+                if (!staff || !organizerFirebase) return fail(503, 'Organizer Firebase is not configured.')
+                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, 4096), previous = asText(data.previousPassword, 4096)
+                if (!emailValid(email) || !password || !previous) return fail(400, 'Enter your email and both passwords.')
+                limitAccountRequest(db, req, email, Date.now(), 'organizer-firebase-link')
+                const staffAccount = await staff.organizerProvider(email)
+                const legacy = legacyOrganizerRecord(db, email)
+                if (legacy && legacy.kind !== 'organizer') return fail(401, 'Could not verify the previous Organizer account.')
+                const old = staffAccount ? await staff.authenticate(email, previous, 'organizer') : null
+                let legacyOk = false
+                if (!staffAccount && legacy) {
+                    if (legacy.firebaseUid && firebase) {
+                        try { const identity = await firebase.authenticate(email, previous); legacyOk = !!identity && identity.uid === legacy.firebaseUid && identity.email === email && identity.verified } catch { return fail(503, 'The older login provider is temporarily unavailable.') }
+                    } else if (!legacy.firebaseUid) legacyOk = verifyPassword(previous, legacy.password)
+                }
+                if (!old?.verified && !legacyOk) return fail(401, 'Could not verify the previous Organizer account.')
+                let identity: Awaited<ReturnType<FirebaseAuth['authenticate']>>
+                try { identity = await organizerFirebase.auth.authenticate(email, password) } catch { return fail(503, 'Organizer Firebase is temporarily unavailable.') }
+                if (!identity || identity.email !== email) return fail(401, 'Could not verify the new Organizer credentials.')
+                if (!identity.verified) return fail(403, 'Open the verification link in your inbox first.')
+                const linked = old?.verified
+                    ? await staff.linkFirebaseOrganizer(old.actor.id, email, old.sessionVersion, organizerFirebase.project, identity.uid)
+                    : legacyOk && legacy && await staff.createFirebaseOrganizer(email, organizerFirebase.project, identity.uid, legacy.id, organizerProfile(db, legacy.id))
+                if (!linked) return fail(409, 'Could not link this Organizer account. Try signing in or contact the site owner.')
+                return send(res, 200, { ok: true })
+            }
+            const organizerRecovery = /^\/api\/organizer\/recovery\/(request|complete)$/.exec(path)
+            if (organizerRecovery && method === 'POST') {
+                if (!staff || !staffMail) return fail(503, 'Organizer password recovery is not configured.')
+                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase()
+                if (!emailValid(email)) return fail(400, 'Enter a valid email address.')
+                limitAccountRequest(db, req, email, Date.now(), 'organizer-recovery-' + organizerRecovery[1])
+                if (organizerRecovery[1] === 'request') {
+                    try { await staff.requestOrganizerReset(email, staffMail) } catch {/* Keep existing-account and delivery states private. */ }
+                    return send(res, 202, { ok: true })
+                }
+                const password = asText(data.password, 128), code = asText(data.code, 64).trim().toLowerCase()
+                if (!passwordValid(password)) return fail(400, 'Choose a password of 14 to 128 characters.')
+                if (!await staff.completeOrganizerReset(email, password, code)) return fail(400, 'Invalid or expired reset code. Request a fresh code on this page.')
+                return send(res, 200, { ok: true })
             }
             if (staff && method === 'POST' && path === '/api/signup/organizer/verify') {
                 if (!staffMail) return fail(503, 'Organizer email verification is not configured.')
                 const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, 128), code = asText(data.code, 64).trim().toLowerCase()
                 if (!emailValid(email) || !passwordValid(password)) return fail(400, 'Enter a valid email and password.')
-                limitAccountRequest(db, req, email)
-                if (!await staff.verifyEmail(email, password, code)) return fail(400, 'Invalid or expired verification code. Request a fresh code on this page.')
+                limitAccountRequest(db, req, email, Date.now(), 'organizer-confirm')
+                const legacy = legacyOrganizerRecord(db, email)
+                if (legacy && legacy.kind !== 'organizer') return fail(400, 'Invalid or expired verification code. Request a fresh code on this page.')
+                if (!await staff.completeOrganizerSignup(email, password, code, legacy?.id ?? null, legacy ? organizerProfile(db, legacy.id) : undefined)) return fail(400, 'Invalid or expired verification code. Request a fresh code on this page.')
                 return send(res, 200, { verified: true, verificationSent: false })
             }
             const accountRoute = /^\/api\/account\/(signup|reset)\/(request|complete)$/.exec(path)
@@ -111,20 +181,55 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             const signupRoute = /^\/api\/signup\/(player|organizer|admin)$/.exec(path)
             if (signupRoute && method === 'POST') {
                 if (signupRoute[1] === 'admin') return fail(403, 'Admin accounts must be provisioned by the site owner.')
-                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, 128)
-                if (!emailValid(email) || !passwordValid(password)) return fail(400, 'Enter a valid email and a password of 14 to 128 characters.')
-                limitAccountRequest(db, req, email)
+                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase()
+                if (!emailValid(email)) return fail(400, 'Enter a valid email address.')
                 const role = signupRoute[1] === 'organizer' ? 'organizer' : 'captain'
+                limitAccountRequest(db, req, email, Date.now(), staff && role === 'organizer' ? 'organizer-signup' : '')
+                if (role === 'organizer' && !staff && staffPostgresRequired) return fail(503, 'PostgreSQL organizer signup is not configured.')
                 if (staff && role === 'organizer') {
-                    if (!staffMail) return fail(503, 'Organizer self-service signup needs a configured email sender. For local testing, ask the owner to provision an organizer.')
-                    if (db.prepare('SELECT 1 FROM account WHERE email=?').get(email)) return fail(409, 'This existing account needs owner migration or a different signup email.')
-                    const created = await staff.create({ email, password, kind: 'organizer', ownerApproved: false })
-                    const pending = created ?? await staff.pendingOrganizer(email)
-                    if (!pending) return fail(409, 'Could not create that account. Try signing in or contact the owner.')
-                    try { await staff.requestEmail(pending, staffMail) } catch { return fail(503, 'The email code could not be sent. Try requesting it again.') }
-                    return send(res, 201, { verified: false, verificationSent: true })
+                    if (organizerFirebase) {
+                        const password = asText(data.password, 128)
+                        if (!passwordValid(password)) return fail(400, 'Use a password of 14 to 128 characters.')
+                        const previous = data.previousPassword === undefined ? null : asText(data.previousPassword, 4096)
+                        const existing = await staff.organizerProvider(email)
+                        const legacy = legacyOrganizerRecord(db, email)
+                        if (existing?.kind === 'admin' || existing?.linked || legacy && legacy.kind !== 'organizer') return fail(409, 'This email cannot start a new Organizer account. Try the appropriate sign-in page.')
+                        if (existing?.verified || legacy) {
+                            const old = existing ? await staff.authenticate(email, previous ?? '', 'organizer') : null
+                            let allowed = !!old?.verified
+                            if (!existing && legacy && previous) {
+                                if (legacy.firebaseUid && firebase) {
+                                    try { const identity = await firebase.authenticate(email, previous); allowed = !!identity && identity.uid === legacy.firebaseUid && identity.email === email && identity.verified } catch { return fail(503, 'The older login provider is temporarily unavailable.') }
+                                } else if (!legacy.firebaseUid) allowed = verifyPassword(previous, legacy.password)
+                            }
+                            if (!allowed) return fail(409, 'For an existing Organizer account, use Link an existing Organizer account with your previous password.')
+                        }
+                        let credential: Awaited<ReturnType<FirebaseAuth['register']>>
+                        try { credential = await organizerFirebase.auth.register(email, password) ?? await organizerFirebase.auth.authenticate(email, password) } catch { return fail(503, 'Organizer Firebase is temporarily unavailable.') }
+                        if (!credential || credential.email !== email) return fail(400, 'Could not start signup. If you started before, use the password you chose or reset it.')
+                        let verificationSent = false
+                        if (!credential.verified) { try { await credential.sendVerification(); verificationSent = true } catch {/* Login can resend. */ } }
+                        return send(res, 201, { verified: credential.verified, verificationSent })
+                    }
+                    if (data.activationCode !== undefined) return fail(400, 'Organizer signup now uses a code sent by email.')
+                    if (!staffMail) return fail(503, 'Organizer signup needs configured email delivery.')
+                    const legacy = legacyOrganizerRecord(db, email)
+                    const legacyPassword = data.legacyPassword === undefined ? null : asText(data.legacyPassword, 4096)
+                    let provenLegacy = false
+                    if (legacy?.kind === 'organizer' && legacyPassword) {
+                        if (legacy.firebaseUid && firebase) {
+                            try { const identity = await firebase.authenticate(email, legacyPassword); provenLegacy = !!identity && identity.uid === legacy.firebaseUid && identity.email === email && identity.verified }
+                            catch {/* Do not announce account or credential status. */ }
+                        } else if (!legacy.firebaseUid) provenLegacy = verifyPassword(legacyPassword, legacy.password)
+                    }
+                    if (legacy ? provenLegacy : legacyPassword === null) {
+                        try { await staff.requestOrganizerSignup(email, legacy?.id ?? null, staffMail) } catch {/* Keep existing-account and delivery states private. */ }
+                    }
+                    return send(res, 202, { verified: false, verificationSent: true })
                 }
                 if (!firebase) return fail(503, 'Firebase sign-up is not configured.')
+                const password = asText(data.password, 128)
+                if (!passwordValid(password)) return fail(400, 'Use a password of 14 to 128 characters.')
                 if (db.prepare('SELECT 1 FROM account WHERE email=?').get(email)) return fail(409, 'This account cannot be created here. Try signing in or contact the site owner.')
                 let identity: Awaited<ReturnType<FirebaseAuth['register']>>
                 try { identity = await firebase.register(email, password) ?? await firebase.authenticate(email, password) }
@@ -137,27 +242,63 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             const loginRoute = /^\/api\/login(?:\/(player|organizer|admin))?$/.exec(path)
             if (loginRoute && method === 'POST') {
                 const expected = portalRoles[loginRoute[1] ?? 'player']
-                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, 128)
+                const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, (expected === 'captain' && firebase || expected === 'organizer' && organizerFirebase) ? 4096 : 128)
                 const now = Date.now()
                 limitAccountRequest(db, req, email, now)
+                if (!staff && staffPostgresRequired && expected !== 'captain') return fail(503, 'PostgreSQL staff login is not configured.')
                 if (staff && expected !== 'captain') {
-                    if (!emailValid(email) || !passwordValid(password)) return fail(401, 'Invalid credentials.')
-                    const auth = await staff.authenticate(email, password, expected)
+                    if (!emailValid(email) || !password) return fail(401, 'Invalid credentials.')
+                    const fb = expected === 'organizer' ? organizerFirebase : undefined
+                    const verification = data.sendVerification === true
+                    if (verification && !fb) return fail(400, 'Organizer Firebase verification is not configured.')
+                    let auth = !verification && passwordValid(password) ? await staff.authenticate(email, password, expected) : null
+                    if (!auth?.verified && fb) {
+                        let identity: Awaited<ReturnType<FirebaseAuth['authenticate']>>
+                        try { identity = await fb.auth.authenticate(email, password) } catch { return fail(503, 'Organizer Firebase is temporarily unavailable.') }
+                        if (!identity || identity.email !== email) return fail(401, 'Invalid credentials.')
+                        if (verification) {
+                            if (!identity.verified) { try { await identity.sendVerification() } catch { return fail(503, 'Verification email could not be sent. Try again later.') } }
+                            return send(res, 200, { ok: true })
+                        }
+                        if (!identity.verified) return fail(403, 'Verify your Organizer email before signing in. Use Send verification email below.')
+                        let organizer = await staff.firebaseOrganizer(fb.project, identity.uid, email)
+                        if (!organizer) {
+                            const existing = await staff.organizerProvider(email)
+                            const legacy = legacyOrganizerRecord(db, email)
+                            if (existing?.linked || existing?.kind === 'admin' || legacy && legacy.kind !== 'organizer') return fail(401, 'Invalid credentials.')
+                            if (existing?.verified || legacy) return fail(409, 'Use Link an existing Organizer account to keep your existing record and events.')
+                            await staff.createFirebaseOrganizer(email, fb.project, identity.uid)
+                            organizer = await staff.firebaseOrganizer(fb.project, identity.uid, email)
+                        }
+                        if (organizer) auth = { ...organizer, verified: true }
+                    }
                     if (!auth) return fail(401, 'Invalid credentials.')
-                    if (!auth.verified) return fail(403, 'Verify your organizer email from the organizer signup page.')
+                    if (!auth.verified) return fail(403, 'Verify your Organizer email from the Organizer signup page.')
                     ensureStaffReference(db, auth.actor)
-                    const token = await staff.startSession(auth.actor)
+                    const token = await staff.startSession(auth.actor, auth.sessionVersion)
                     res.setHeader('Set-Cookie', cookie(token, staffSessionSeconds))
                     return send(res, 200, { email: auth.actor.email, kind: auth.actor.kind })
                 }
                 const row = db.prepare(`SELECT a.id,a.email,a.password,${accountRole} AS kind,
     f.uid AS firebaseUid FROM account a LEFT JOIN firebase_account f ON f.actor=a.id WHERE a.email=?`).get(email) as (Actor & { password: string; firebaseUid: string | null }) | undefined
+                if (expected === 'captain' && !firebase && (staffPostgresRequired || row?.firebaseUid)) return fail(503, 'Firebase Player login is not configured. Check the Firebase setting in .env and restart ScrimBoard.')
+                let authenticated: Actor | undefined = row
                 const usesFirebase = !!firebase && expected !== 'admin'
                 const verification = data.sendVerification === true
                 if (usesFirebase && firebase) {
                     let identity: Awaited<ReturnType<FirebaseAuth['authenticate']>>
                     try { identity = await firebase.authenticate(email, password) } catch { return fail(503, 'Firebase sign-in is temporarily unavailable.') }
-                    if (!identity || !row || row.kind !== expected || row.firebaseUid !== identity.uid || identity.email !== row.email) return fail(401, 'Invalid credentials.')
+                    if (!identity || identity.email !== email) return fail(401, 'Invalid credentials.')
+                    if (expected === 'captain') {
+                        if (!row && !verification && identity.verified && staff) {
+                            let reserved: boolean
+                            try { reserved = await staff.hasEmail(email) } catch { return fail(503, 'Could not check the role for this account. Try again later.') }
+                            if (reserved) return fail(401, 'Invalid credentials.')
+                        }
+                        const match = resolveFirebasePlayer(db, identity, password, !verification && identity.verified)
+                        if (!match) return fail(401, 'Invalid credentials.')
+                        authenticated = match.actor
+                    } else if (!row || row.kind !== expected || row.firebaseUid !== identity.uid) return fail(401, 'Invalid credentials.')
                     if (verification) {
                         if (!identity.verified) { try { await identity.sendVerification() } catch { return fail(503, 'The verification email could not be requested. Try again later.') } }
                         return send(res, 200, { ok: true })
@@ -167,18 +308,18 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                     if (verification) return fail(400, 'Firebase email verification is not enabled here.')
                     if (!verifyPassword(password, row?.password) || !row || row.kind !== expected || row.firebaseUid) return fail(401, 'Invalid credentials.')
                 }
-                if (!row) return fail(401, 'Invalid credentials.')
+                if (!authenticated) return fail(401, 'Invalid credentials.')
                 const token = randomBytes(32).toString('hex'), sessionDigest = digest(token), age = usesFirebase ? 3600 : duration
                 tx(db, () => {
                     db.prepare('DELETE FROM session WHERE expires<=?').run(now)
-                    db.prepare('INSERT INTO session VALUES(?,?,?)').run(sessionDigest, row.id, now + age * 1000)
+                    db.prepare('INSERT INTO session VALUES(?,?,?)').run(sessionDigest, authenticated.id, now + age * 1000)
                     if (usesFirebase) db.prepare('INSERT INTO firebase_session VALUES(?)').run(sessionDigest)
                 })
-                res.setHeader('Set-Cookie', cookie(token, age)); return send(res, 200, { email: row.email, kind: row.kind })
+                res.setHeader('Set-Cookie', cookie(token, age)); return send(res, 200, { email: authenticated.email, kind: authenticated.kind })
             }
             const raw = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
             const storedActor = raw && staff && isStaffSession(raw) ? await staff.session(raw) : actor(db, req, cookieName, !!firebase)
-            const user = staff && storedActor?.kind !== 'captain' && !(raw && isStaffSession(raw)) ? undefined : storedActor
+            const user = (staff || staffPostgresRequired) && storedActor?.kind !== 'captain' && !(raw && isStaffSession(raw)) ? undefined : storedActor
             if (path === '/api/session' && method === 'GET') return send(res, 200, user ? { email: user.email, kind: user.kind } : null)
             if (path === '/api/logout' && method === 'POST') {
                 const token = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
