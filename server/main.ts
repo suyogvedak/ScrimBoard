@@ -1,5 +1,5 @@
 import { readFileSync, mkdirSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, isAbsolute, resolve } from 'node:path'
 import { addAccount, addEvent, openStore, type Actor } from './store.ts'
 import { resendMailer } from './accounts.ts'
 import { bindFirebaseAccount, firebasePasswordAuth } from './firebaseAuth.ts'
@@ -9,12 +9,34 @@ import { accountRole } from './portals.ts'
 import { organizerProfile } from './organizerVerification.ts'
 import { createApp } from './http.ts'
 import { tiers, type Tier } from '../src/domain.ts'
+const [command, ...args] = process.argv.slice(2)
+const staffUrl = process.env.SCRIM_STAFF_DATABASE_URL?.trim()
+const apiKey = process.env.SCRIM_FIREBASE_WEB_API_KEY?.trim()
+const organizerKey = process.env.SCRIM_ORGANIZER_FIREBASE_WEB_API_KEY?.trim()
+const organizerProject = process.env.SCRIM_ORGANIZER_FIREBASE_PROJECT_ID?.trim()
+const mailKey = process.env.SCRIM_MAIL_API_KEY?.trim(), mailFrom = process.env.SCRIM_MAIL_FROM?.trim()
+const host = process.env.SCRIM_BIND ?? '127.0.0.1'
+const port = Number(process.env.SCRIM_PORT ?? '4317')
+if (command === 'serve' && (!Number.isInteger(port) || port < 1 || port > 65535)) throw Error('Set SCRIM_PORT to an integer from 1 to 65535.')
+const origin = new URL(command === 'serve' ? (process.env.SCRIM_ORIGIN ?? `http://127.0.0.1:${port}`) : 'http://127.0.0.1:4317')
+const loopback = (hostname: string) => ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostname)
+const deployment = command === 'serve' && (process.env.SCRIM_DEPLOYMENT === '1' || process.env.NODE_ENV === 'production' || !loopback(origin.hostname) || !loopback(host))
+if (command === 'serve') {
+    if (origin.protocol !== 'https:' && (origin.protocol !== 'http:' || !loopback(origin.hostname) || !loopback(host) || deployment)) throw Error('Set SCRIM_ORIGIN to the public HTTPS URL for deployment.')
+    if (Boolean(mailKey) !== Boolean(mailFrom)) throw Error('Configure both SCRIM_MAIL_API_KEY and SCRIM_MAIL_FROM, or neither.')
+    if (Boolean(organizerKey) !== Boolean(organizerProject)) throw Error('Configure both Organizer Firebase settings, or neither.')
+    if (organizerKey && organizerKey === apiKey) throw Error('The Organizer and Player Firebase Web API keys must be different.')
+    if (organizerProject && !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(organizerProject)) throw Error('Enter the exact Organizer Firebase project ID.')
+    if (organizerKey && !staffUrl) throw Error('Organizer Firebase requires SCRIM_STAFF_DATABASE_URL.')
+    if (deployment) {
+        if (!staffUrl || !apiKey || (!organizerKey && !(mailKey && mailFrom))) throw Error('Deployment requires SCRIM_STAFF_DATABASE_URL, SCRIM_FIREBASE_WEB_API_KEY and either Organizer Firebase or an email sender.')
+        if (!process.env.SCRIM_DB || !isAbsolute(process.env.SCRIM_DB)) throw Error('Set SCRIM_DB to an absolute file path on persistent storage for deployment.')
+    }
+}
 const location = resolve(process.env.SCRIM_DB ?? '.scrim-data/scrimboard.sqlite')
 mkdirSync(dirname(location), { recursive: true, mode: 0o700 })
 process.umask(0o077)
 const db = openStore(location)
-const [command, ...args] = process.argv.slice(2)
-const staffUrl = process.env.SCRIM_STAFF_DATABASE_URL?.trim()
 if (command === 'staff-provision') {
     if (!staffUrl) throw Error('Set SCRIM_STAFF_DATABASE_URL in .env first.')
     const [kind, inputEmail] = args
@@ -57,20 +79,13 @@ if (command === 'staff-provision') {
     console.log('Created event ' + id)
     db.close()
 } else if (command === 'serve') {
-    const origin = new URL(process.env.SCRIM_ORIGIN ?? 'http://127.0.0.1:4317').origin
-    const host = process.env.SCRIM_BIND ?? '127.0.0.1'
-    const port = Number(process.env.SCRIM_PORT ?? '4317')
-    if (!origin.startsWith('https://') && (!['127.0.0.1', 'localhost'].includes(new URL(origin).hostname) || host !== '127.0.0.1')) throw Error('An HTTPS origin is required outside local testing.')
-    const mailKey = process.env.SCRIM_MAIL_API_KEY, mailFrom = process.env.SCRIM_MAIL_FROM
-    if (Boolean(mailKey) !== Boolean(mailFrom)) throw Error('Configure both SCRIM_MAIL_API_KEY and SCRIM_MAIL_FROM, or neither.')
-    if (mailKey && !origin.startsWith('https://') && !staffUrl) throw Error('Real email links require an HTTPS origin.')
     const mailer = mailKey && mailFrom ? resendMailer(mailKey, mailFrom) : undefined
-    const mail = origin.startsWith('https://') ? mailer : undefined
-    const apiKey = process.env.SCRIM_FIREBASE_WEB_API_KEY?.trim()
+    const mail = origin.protocol === 'https:' ? mailer : undefined
     const firebase = apiKey ? firebasePasswordAuth(apiKey) : undefined
+    const organizerFirebase = organizerKey && organizerProject ? { project: organizerProject, auth: firebasePasswordAuth(organizerKey, fetch, organizerProject) } : undefined
     const connection = staffUrl ? connectStaff(staffUrl) : undefined
     if (connection) { try { await connection.staff.migrate() } catch { await connection.close(); db.close(); throw Error('Could not initialize PostgreSQL staff accounts. Check the database URL, database service and permissions.') } }
-    const server = createApp(db, { origin, staticDir: resolve('dist'), mail, firebase, staff: connection?.staff, staffMail: mailer })
+    const server = createApp(db, { origin: origin.origin, staticDir: resolve('dist'), mail, firebase, organizerFirebase, staff: connection?.staff, staffMail: mailer, staffPostgresRequired: true })
     server.requestTimeout = 15000; server.headersTimeout = 10000
-    server.listen(port, host, () => console.log('ScrimBoard workspace: ' + origin + '/workspace'))
+    server.listen(port, host, () => console.log('ScrimBoard workspace: ' + origin.origin + '/workspace'))
 } else { db.close(); throw Error('Use account, firebase-account, event, or serve.') }
