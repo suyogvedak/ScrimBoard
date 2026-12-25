@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { organizerProfile, trialCapacity, trialEvents } from './organizerVerification.ts'
 import { addEvent, tx, type Actor, type Store } from './store.ts'
-import { tiers, type Tier } from '../src/domain.ts'
+import { MAX_MATCH_SQUADS, tiers, type Tier } from '../src/domain.ts'
 
 export const portalPath: Record<Actor['kind'], string> = { captain: '/login/player', organizer: '/login/organizer', admin: '/login/admin' }
 export const portalRoles: Record<string, Actor['kind']> = { player: 'captain', organizer: 'organizer', admin: 'admin' }
@@ -16,7 +16,7 @@ export function createEventFromPortal(db: Store, user: Actor, data: Record<strin
     const owner = user.kind === 'organizer' ? user.id : typeof data.owner === 'string' ? data.owner : ''
     const capacity = data.capacity
     const format = data.format
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 64 || !title || title.length > 80 || !organizer || organizer.length > 80 || typeof capacity !== 'number' || !Number.isInteger(capacity) || capacity < 2 || capacity > 100 || !['open', 'tiered'].includes(String(format))) return null
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 64 || !title || title.length > 80 || !organizer || organizer.length > 80 || typeof capacity !== 'number' || !Number.isInteger(capacity) || capacity < 2 || capacity > MAX_MATCH_SQUADS || !['open', 'tiered'].includes(String(format))) return null
     const allowed: Tier[] = format === 'open' ? ['Open'] : [...tiers]
     return tx(db, () => {
         const profile = staffProfile ?? organizerProfile(db, owner)
