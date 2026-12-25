@@ -2,12 +2,12 @@ import { ArrowRight, CalendarDays, Crosshair, Film, Gamepad2, LayoutGrid, Menu, 
 import { useState, type ReactNode } from 'react'
 import { portals } from './liveTools.tsx'
 
-export type View = 'events' | 'standings' | 'watch' | 'matchday' | 'control' | 'review' | 'account'
+export type View = 'events' | 'standings' | 'watch' | 'matchday' | 'control' | 'review' | 'orgverify' | 'account'
 export type EventSummary = { verifiedOrganizer?: boolean; id: string; title: string; organizer: string; tiers: string[]; slots: { filled: number; capacity: number }; matches: { id: string; stream?: string }[] }
 export const publicViews = ['events', 'standings', 'watch'] as const
 export const isPublicView = (view: View): view is (typeof publicViews)[number] => publicViews.some(item => item === view)
-const icons = { events: CalendarDays, standings: Trophy, watch: Film, matchday: Gamepad2, control: SlidersHorizontal, review: ShieldCheck, account: UsersRound }
-export const names: Record<View, string> = { events: 'Events', standings: 'Standings', watch: 'Watch', matchday: 'Match Day', control: 'Control Room', review: 'Review Queue', account: 'Account' }
+const icons = { events: CalendarDays, standings: Trophy, watch: Film, matchday: Gamepad2, control: SlidersHorizontal, review: ShieldCheck, orgverify: ShieldCheck, account: UsersRound }
+export const names: Record<View, string> = { events: 'Events', standings: 'Standings', watch: 'Watch', matchday: 'Match Day', control: 'Control Room', review: 'Review Queue', orgverify: 'Organizer Verification', account: 'Account' }
 export function initialView(): View {
     const path = window.location.pathname.slice(1)
     if (publicViews.some(view => view === path)) return path as (typeof publicViews)[number]
@@ -23,7 +23,7 @@ export function eventHref(id: string, view: View = 'standings') {
 
 export function SiteFrame({ children, active, view, role, onNavigate }: { children: ReactNode; active: boolean; view: View; role?: string; onNavigate: (view: View) => void }) {
     const [mobile, setMobile] = useState(false)
-    const roleLinks: View[] = role === 'organizer' ? ['control', 'review'] : role === 'captain' ? ['matchday'] : role === 'admin' ? ['control'] : []
+    const roleLinks: View[] = role === 'organizer' ? ['control', 'review'] : role === 'captain' ? ['matchday'] : role === 'admin' ? ['orgverify', 'control'] : []
     const links = [...publicViews, ...roleLinks, ...(role ? ['account' as const] : [])]
     const home = window.location.pathname === '/' && !active
     return <div className="sb-site"><a className="sb-skip" href="#main-content">Skip to content</a>
