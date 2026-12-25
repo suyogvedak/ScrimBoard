@@ -1,90 +1,90 @@
-import { randomBytes } from 'node:crypto'
-import { Resolver } from 'node:dns/promises'
-import { domainToASCII } from 'node:url'
-import { tx, type Store } from './store.ts'
+import {randomBytes} from 'node:crypto'
+import {Resolver} from 'node:dns/promises'
+import {domainToASCII} from 'node:url'
+import {tx,type Store} from './store.ts'
 
-export const trialCapacity = 8
-export const trialEvents = 3
-export type Profile = { actor: string; status: 'starter' | 'pending' | 'verified' | 'rejected'; method: string; target: string; proof: string; expires: number; checked: number; note: string }
-export function organizerProfile(db: Store, actor: string) {
-    return db.prepare('SELECT * FROM organizer_profile WHERE actor=?').get(actor) as Profile | undefined
+export const trialCapacity=8
+export const trialEvents=3
+export type Profile={actor:string;status:'starter'|'pending'|'verified'|'rejected';method:string;target:string;proof:string;expires:number;checked:number;note:string}
+export function organizerProfile(db:Store,actor:string){
+ return db.prepare('SELECT * FROM organizer_profile WHERE actor=?').get(actor) as Profile|undefined
 }
-export function addOrganizerProfile(db: Store, actor: string) {
-    db.prepare("INSERT OR IGNORE INTO organizer_profile VALUES (?,'starter','','','',0,0,'')").run(actor)
+export function addOrganizerProfile(db:Store,actor:string){
+ db.prepare("INSERT OR IGNORE INTO organizer_profile VALUES (?,'starter','','','',0,0,'')").run(actor)
 }
-export function organizerManaged(db: Store, actor: string) { return !!organizerProfile(db, actor) }
-export function organizerVerified(db: Store, actor: string) { return organizerProfile(db, actor)?.status === 'verified' }
-export function proofTarget(method: string, input: string) {
-    let target: string
-    if (method === 'dns') {
-        target = domainToASCII(input.trim().toLowerCase().replace(/\.$/, ''))
-        if (target.length > 220 || ! /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(target) || /\.(?:localhost|local|test|invalid|example|internal|onion|lan|corp)$/.test(target)) throw Error('Enter a public hostname you control, without https://.')
-    } else if (method === 'manual') {
-        let url: URL
-        try { url = new URL(input) } catch { throw Error('Enter a public HTTPS page for the group.') }
-        if (url.protocol !== 'https:' || url.username || url.password || url.port || !url.hostname.includes('.') || url.hostname.startsWith('[')) throw Error('Enter a public HTTPS page for the group.')
-        url.hash = ''; url.search = ''
-        target = url.href
-        if (target.length > 300) throw Error('The link is too long.')
-    } else throw Error('Choose a verification method.')
-    return target
+export function organizerManaged(db:Store,actor:string){return !!organizerProfile(db,actor)}
+export function organizerVerified(db:Store,actor:string){return organizerProfile(db,actor)?.status==='verified'}
+export function proofTarget(method:string,input:string){
+ let target:string
+  if(method==='dns'){
+   target=domainToASCII(input.trim().toLowerCase().replace(/\.$/,''))
+   if(target.length>220||! /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(target)||/\.(?:localhost|local|test|invalid|example|internal|onion|lan|corp)$/.test(target))throw Error('Enter a public hostname you control, without https://.')
+  }else if(method==='manual'){
+   let url:URL
+   try{url=new URL(input)}catch{throw Error('Enter a public HTTPS page for the group.')}
+   if(url.protocol!=='https:'||url.username||url.password||url.port||!url.hostname.includes('.')||url.hostname.startsWith('['))throw Error('Enter a public HTTPS page for the group.')
+   url.hash='';url.search=''
+   target=url.href
+   if(target.length>300)throw Error('The link is too long.')
+  }else throw Error('Choose a verification method.')
+ return target
 }
-export function startProof(db: Store, actor: string, method: string, input: string) {
-    return tx(db, () => {
-        const profile = organizerProfile(db, actor)
-        if (!profile) throw Error('This account uses the existing organizer setup.')
-        if (profile.status === 'verified' || profile.status === 'pending') throw Error('Ask an admin to reopen your existing verification before switching proof.')
-        const now = Date.now()
-        if (profile.expires > now && profile.expires - 24 * 3600 * 1000 + 30_000 > now) throw Error('Wait 30 seconds before issuing another code.')
-        const target = proofTarget(method, input)
-        const proof = 'scrimboard-' + randomBytes(20).toString('hex')
-        db.prepare("UPDATE organizer_profile SET status='starter',method=?,target=?,proof=?,expires=?,checked=0,note='' WHERE actor=?").run(method, target, proof, now + 24 * 3600 * 1000, actor)
-        return organizerProfile(db, actor)
-    })
+export function startProof(db:Store,actor:string,method:string,input:string){
+ return tx(db,()=>{
+  const profile=organizerProfile(db,actor)
+  if(!profile)throw Error('This account uses the existing organizer setup.')
+  if(profile.status==='verified'||profile.status==='pending')throw Error('Ask an admin to reopen your existing verification before switching proof.')
+  const now=Date.now()
+  if(profile.expires>now&&profile.expires-24*3600*1000+30_000>now)throw Error('Wait 30 seconds before issuing another code.')
+  const target=proofTarget(method,input)
+  const proof='scrimboard-'+randomBytes(20).toString('hex')
+  db.prepare("UPDATE organizer_profile SET status='starter',method=?,target=?,proof=?,expires=?,checked=0,note='' WHERE actor=?").run(method,target,proof,now+24*3600*1000,actor)
+  return organizerProfile(db,actor)
+ })
 }
-export type TxtLookup = (name: string) => Promise<string[][]>
-export const lookupTxt: TxtLookup = (name) => new Resolver({ timeout: 1800, tries: 2 }).resolveTxt(name)
-export async function checkDnsProof(db: Store, actor: string, lookup: TxtLookup) {
-    const profile = organizerProfile(db, actor), now = Date.now()
-    if (!profile || profile.status !== 'starter' || profile.method !== 'dns' || profile.expires <= now) throw Error('Generate a fresh DNS challenge first.')
-    if (now - profile.checked < 30_000) throw Error('Wait 30 seconds before checking again.')
-    db.prepare('UPDATE organizer_profile SET checked=? WHERE actor=?').run(now, actor)
-    let records: string[][]
-    try { records = await lookup('_scrimboard.' + profile.target) } catch { throw Error('TXT record not found yet. Confirm it is published and try again.') }
-    if (!records.some(parts => parts.join('') === profile.proof)) throw Error('The TXT record does not match your current code.')
-    return tx(db, () => {
-        const latest = organizerProfile(db, actor)
-        if (!latest || latest.status !== 'starter' || latest.proof !== profile.proof || latest.expires <= Date.now()) throw Error('The challenge expired or changed.')
-        checkDuplicate(db, latest)
-        db.prepare("UPDATE organizer_profile SET status='verified',proof='',expires=0,note='Domain control confirmed.' WHERE actor=?").run(actor)
-        db.prepare("INSERT INTO organizer_review_log VALUES (?,?,?,?,?)").run(actor, actor, 'dns-verified', latest.target, new Date().toISOString())
-        return organizerProfile(db, actor)
-    })
+export type TxtLookup=(name:string)=>Promise<string[][]>
+export const lookupTxt:TxtLookup=(name)=>new Resolver({timeout:1800,tries:2}).resolveTxt(name)
+export async function checkDnsProof(db:Store,actor:string,lookup:TxtLookup){
+ const profile=organizerProfile(db,actor),now=Date.now()
+ if(!profile||profile.status!=='starter'||profile.method!=='dns'||profile.expires<=now)throw Error('Generate a fresh DNS challenge first.')
+ if(now-profile.checked<30_000)throw Error('Wait 30 seconds before checking again.')
+ db.prepare('UPDATE organizer_profile SET checked=? WHERE actor=?').run(now,actor)
+ let records:string[][]
+ try{records=await lookup('_scrimboard.'+profile.target)}catch{throw Error('TXT record not found yet. Confirm it is published and try again.')}
+ if(!records.some(parts=>parts.join('')===profile.proof))throw Error('The TXT record does not match your current code.')
+ return tx(db,()=>{
+  const latest=organizerProfile(db,actor)
+  if(!latest||latest.status!=='starter'||latest.proof!==profile.proof||latest.expires<=Date.now())throw Error('The challenge expired or changed.')
+  checkDuplicate(db,latest)
+  db.prepare("UPDATE organizer_profile SET status='verified',proof='',expires=0,note='Domain control confirmed.' WHERE actor=?").run(actor)
+  db.prepare("INSERT INTO organizer_review_log VALUES (?,?,?,?,?)").run(actor,actor,'dns-verified',latest.target,new Date().toISOString())
+  return organizerProfile(db,actor)
+ })
 }
-function checkDuplicate(db: Store, p: Profile) {
-    if (db.prepare("SELECT 1 FROM organizer_profile WHERE target=? AND status='verified' AND actor<>?").get(p.target, p.actor)) throw Error('This proof is already claimed. Contact an admin.')
+function checkDuplicate(db:Store,p:Profile){
+ if(db.prepare("SELECT 1 FROM organizer_profile WHERE target=? AND status='verified' AND actor<>?").get(p.target,p.actor))throw Error('This proof is already claimed. Contact an admin.')
 }
-export function requestOrgReview(db: Store, actor: string) {
-    const p = organizerProfile(db, actor)
-    if (!p || p.status !== 'starter' || p.method !== 'manual' || p.expires <= Date.now()) throw Error('Generate and publish a fresh public-page code first.')
-    db.prepare("UPDATE organizer_profile SET status='pending' WHERE actor=?").run(actor)
-    return organizerProfile(db, actor)
+export function requestOrgReview(db:Store,actor:string){
+ const p=organizerProfile(db,actor)
+ if(!p||p.status!=='starter'||p.method!=='manual'||p.expires<=Date.now())throw Error('Generate and publish a fresh public-page code first.')
+ db.prepare("UPDATE organizer_profile SET status='pending' WHERE actor=?").run(actor)
+ return organizerProfile(db,actor)
 }
-export function listOrgReviews(db: Store) {
-    return db.prepare("SELECT p.*,a.email FROM organizer_profile p JOIN account a ON a.id=p.actor WHERE p.status IN ('pending','verified') ORDER BY p.status,a.email").all()
+export function listOrgReviews(db:Store){
+ return db.prepare("SELECT p.*,a.email FROM organizer_profile p JOIN account a ON a.id=p.actor WHERE p.status IN ('pending','verified') ORDER BY p.status,a.email").all()
 }
-export function decideOrgReview(db: Store, admin: string, actor: string, decision: string, note: string) {
-    return tx(db, () => {
-        const p = organizerProfile(db, actor)
-        if (!p || !note || !((p.status === 'pending' && ['approve', 'reject'].includes(decision)) || (p.status === 'verified' && decision === 'revoke'))) throw Error('Choose a valid decision and add a review note.')
-        if (decision === 'approve' && p.expires <= Date.now()) throw Error('This code expired. Reject it so the organizer can retry.')
-        if (decision === 'approve') checkDuplicate(db, p)
-        db.prepare('UPDATE organizer_profile SET status=?,note=?,proof=\'\',expires=0 WHERE actor=?').run(decision === 'approve' ? 'verified' : 'rejected', note, actor)
-        db.prepare('INSERT INTO organizer_review_log VALUES (?,?,?,?,?)').run(actor, admin, decision, note, new Date().toISOString())
-        if (decision === 'revoke') db.prepare('UPDATE organizer_listing SET listed=0 WHERE event_id IN (SELECT id FROM event WHERE owner=?)').run(actor)
-    })
+export function decideOrgReview(db:Store,admin:string,actor:string,decision:string,note:string){
+ return tx(db,()=>{
+  const p=organizerProfile(db,actor)
+  if(!p||!note||!((p.status==='pending'&&['approve','reject'].includes(decision))||(p.status==='verified'&&decision==='revoke')))throw Error('Choose a valid decision and add a review note.')
+  if(decision==='approve'&&p.expires<=Date.now())throw Error('This code expired. Reject it so the organizer can retry.')
+  if(decision==='approve')checkDuplicate(db,p)
+  db.prepare('UPDATE organizer_profile SET status=?,note=?,proof=\'\',expires=0 WHERE actor=?').run(decision==='approve'?'verified':'rejected',note,actor)
+  db.prepare('INSERT INTO organizer_review_log VALUES (?,?,?,?,?)').run(actor,admin,decision,note,new Date().toISOString())
+  if(decision==='revoke')db.prepare('UPDATE organizer_listing SET listed=0 WHERE event_id IN (SELECT id FROM event WHERE owner=?)').run(actor)
+ })
 }
-export function listingStatus(db: Store, event: string, owner: string, verified = organizerVerified(db, owner)) {
-    const row = db.prepare('SELECT listed FROM organizer_listing WHERE event_id=?').get(event)
-    return row ? { managed: true, listed: row.listed === 1 && verified, verifiedOrganizer: verified } : { managed: false, listed: true, verifiedOrganizer: false }
+export function listingStatus(db:Store,event:string,owner:string,verified=organizerVerified(db,owner)){
+ const row=db.prepare('SELECT listed FROM organizer_listing WHERE event_id=?').get(event)
+ return row?{managed:true,listed:row.listed===1&&verified,verifiedOrganizer:verified}:{managed:false,listed:true,verifiedOrganizer:false}
 }
