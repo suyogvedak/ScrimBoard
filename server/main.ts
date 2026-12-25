@@ -11,6 +11,7 @@ import { createApp } from './http.ts'
 import { tiers, type Tier } from '../src/domain.ts'
 const [command, ...args] = process.argv.slice(2)
 const staffUrl = process.env.SCRIM_STAFF_DATABASE_URL?.trim()
+const adminUrl = process.env.SCRIM_ADMIN_DATABASE_URL?.trim()
 const apiKey = process.env.SCRIM_FIREBASE_WEB_API_KEY?.trim()
 const organizerKey = process.env.SCRIM_ORGANIZER_FIREBASE_WEB_API_KEY?.trim()
 const organizerProject = process.env.SCRIM_ORGANIZER_FIREBASE_PROJECT_ID?.trim()
@@ -20,6 +21,12 @@ const port = Number(process.env.SCRIM_PORT ?? '4317')
 if (command === 'serve' && (!Number.isInteger(port) || port < 1 || port > 65535)) throw Error('Set SCRIM_PORT to an integer from 1 to 65535.')
 const origin = new URL(command === 'serve' ? (process.env.SCRIM_ORIGIN ?? `http://127.0.0.1:${port}`) : 'http://127.0.0.1:4317')
 const loopback = (hostname: string) => ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(hostname)
+if (adminUrl) {
+    let url: URL
+    try { url = new URL(adminUrl) } catch { throw Error('Set SCRIM_ADMIN_DATABASE_URL to a local PostgreSQL URL.') }
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !loopback(url.hostname) || url.searchParams.has('host') || url.searchParams.has('hostaddr') || url.searchParams.has('service')) throw Error('SCRIM_ADMIN_DATABASE_URL must point to PostgreSQL on this computer.')
+    if (adminUrl === staffUrl) throw Error('Use separate PostgreSQL databases for Admins and Organizers.')
+}
 const deployment = command === 'serve' && (process.env.SCRIM_DEPLOYMENT === '1' || process.env.NODE_ENV === 'production' || !loopback(origin.hostname) || !loopback(host))
 if (command === 'serve') {
     if (origin.protocol !== 'https:' && (origin.protocol !== 'http:' || !loopback(origin.hostname) || !loopback(host) || deployment)) throw Error('Set SCRIM_ORIGIN to the public HTTPS URL for deployment.')
@@ -38,14 +45,15 @@ mkdirSync(dirname(location), { recursive: true, mode: 0o700 })
 process.umask(0o077)
 const db = openStore(location)
 if (command === 'staff-provision') {
-    if (!staffUrl) throw Error('Set SCRIM_STAFF_DATABASE_URL in .env first.')
     const [kind, inputEmail] = args
     if ((kind !== 'admin' && kind !== 'organizer') || !inputEmail) throw Error('Usage: staff-provision <organizer|admin> <email> (password from stdin)')
+    const roleUrl = kind === 'admin' ? adminUrl : staffUrl
+    if (!roleUrl) throw Error(kind === 'admin' ? 'Set SCRIM_ADMIN_DATABASE_URL in .env first.' : 'Set SCRIM_STAFF_DATABASE_URL in .env first.')
     const email = inputEmail.trim().toLowerCase()
     const password = readFileSync(0, 'utf8').replace(/\r?\n$/, '')
     const old = db.prepare('SELECT a.id,' + accountRole + ' AS kind FROM account a WHERE a.email=?').get(email)
     if (old && old.kind !== kind) throw Error('This email already belongs to a different ScrimBoard role.')
-    const { staff, close } = connectStaff(staffUrl)
+    const { staff, close } = connectStaff(roleUrl)
     try {
         await staff.migrate()
         const actor = await staff.create({ id: old ? String(old.id) : undefined, email, password, kind, ownerApproved: true })
@@ -58,7 +66,7 @@ if (command === 'staff-provision') {
 } else if (command === 'account') {
     const [kind, email] = args
     const secret = readFileSync(0, 'utf8').replace(/\r?\n$/, '')
-    if (staffUrl && kind !== 'captain') throw Error('Use staff-provision for PostgreSQL staff accounts.')
+    if ((staffUrl || adminUrl) && kind !== 'captain') throw Error('Use staff-provision for PostgreSQL staff accounts.')
     if (!kind || !email) throw Error('Usage: account <captain|organizer|admin> <email> (password from stdin)')
     console.log(addAccount(db, email, secret, kind as Actor['kind']))
     db.close()
@@ -84,8 +92,17 @@ if (command === 'staff-provision') {
     const firebase = apiKey ? firebasePasswordAuth(apiKey) : undefined
     const organizerFirebase = organizerKey && organizerProject ? { project: organizerProject, auth: firebasePasswordAuth(organizerKey, fetch, organizerProject) } : undefined
     const connection = staffUrl ? connectStaff(staffUrl) : undefined
-    if (connection) { try { await connection.staff.migrate() } catch { await connection.close(); db.close(); throw Error('Could not initialize PostgreSQL staff accounts. Check the database URL, database service and permissions.') } }
-    const server = createApp(db, { origin: origin.origin, staticDir: resolve('dist'), mail, firebase, organizerFirebase, staff: connection?.staff, staffMail: mailer, staffPostgresRequired: true })
+    const adminConnection = adminUrl ? connectStaff(adminUrl) : undefined
+    try {
+        if (connection) { await connection.staff.migrate(); if (adminConnection) await connection.staff.migrateExternalReviewers() }
+        if (adminConnection) await adminConnection.staff.migrate()
+    } catch (error) {
+    console.error('PostgreSQL initialization:', error instanceof Error ? error.message : 'Unknown error');
+    await Promise.all([connection?.close(), adminConnection?.close()]);
+    db.close();
+    throw Error('Could not initialize PostgreSQL accounts. Check both database URLs, services and permissions.');
+}
+    const server = createApp(db, { origin: origin.origin, staticDir: resolve('dist'), mail, firebase, organizerFirebase, staff: connection?.staff, adminStaff: adminConnection?.staff, splitAdmin: true, staffMail: mailer, staffPostgresRequired: true })
     server.requestTimeout = 15000; server.headersTimeout = 10000
     server.listen(port, host, () => console.log('ScrimBoard workspace: ' + origin.origin + '/workspace'))
 } else { db.close(); throw Error('Use account, firebase-account, event, or serve.') }
