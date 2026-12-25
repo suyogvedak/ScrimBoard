@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
-import type { DB, Tier } from '../src/domain.ts'
+import { MAX_MATCH_SQUADS, DEFAULT_SQUAD_CAPACITY, type DB, type Tier } from '../src/domain.ts'
 
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 export function passwordHash(password: string, salt = randomBytes(16).toString('hex')) {
@@ -60,6 +60,8 @@ export function addAccount(db: Store, email: string, password: string, kind: Act
 }
 export function addEvent(db: Store, event: { id: string; title: string; organizer: string; owner: string; tiers: Tier[]; state: DB }) {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(event.id) || !event.title.trim() || !event.organizer.trim()) throw Error('Invalid event name or slug.')
+    const cap = event.state.capacity ?? DEFAULT_SQUAD_CAPACITY
+    if (!Number.isInteger(cap) || cap < 2 || cap > MAX_MATCH_SQUADS) throw Error(`Event capacity must be 2 to ${MAX_MATCH_SQUADS} squads.`)
     const owner = db.prepare("SELECT id FROM account WHERE id=? AND kind='organizer'").get(event.owner)
     if (!owner) throw Error('An organizer account must own the event.')
     db.prepare('INSERT INTO event(id,title,organizer,owner,tiers,state) VALUES(?,?,?,?,?,?)').run(event.id, event.title, event.organizer, event.owner, JSON.stringify(event.tiers), JSON.stringify(event.state))
