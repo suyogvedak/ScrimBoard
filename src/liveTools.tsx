@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { QRCodeToDataURLOptions } from 'qrcode'
+import { MAX_MATCH_SQUADS } from './domain.ts'
 
 type Call = <T>(path: string, body?: object) => Promise<T>
 type Contact = { channel: 'email' | 'phone'; address: string; verified: boolean }
@@ -30,7 +31,8 @@ export function EventSetup({ role, api, onCreated }: { role: Mode; api: Call; on
             <div className="form-row"><label>Event title<input name="title" required maxLength={80} /></label><label>Event URL name<input name="slug" required maxLength={64} placeholder="campus-cup" /></label></div>
             <label>Organization display name<input name="organizer" required maxLength={80} /></label>
             {role === 'admin' && <label><span id="assigned-owner">Organizer account</span><select name="owner" aria-labelledby="assigned-owner" required><option value="">Choose an organizer</option>{people.map(p => <option key={p.id} value={p.id}>{p.email}{p.status ? ' · ' + p.status : ''}</option>)}</select></label>}
-            <div className="form-row"><label><span id="event-format">Format</span><select name="format" aria-labelledby="event-format"><option value="open">Open</option><option value="tiered">T1 / T2 / T3</option></select></label><label>Slot capacity<input name="capacity" type="number" min="2" max="100" defaultValue="16" required /></label></div>
+            <div className="form-row"><label><span id="event-format">Format</span><select name="format" aria-labelledby="event-format"><option value="open">Open</option><option value="tiered">T1 / T2 / T3</option></select></label><label>Squad slots (max {MAX_MATCH_SQUADS})<input name="capacity" type="number" min="2" max={MAX_MATCH_SQUADS} defaultValue="8" required /></label></div>
+            <p>Starter organizers: up to 8 squads. Verified organizers: up to {MAX_MATCH_SQUADS} squads (4 players each).</p>
             <button className="primary" disabled={busy || role === 'admin' && !people.length}>Create event</button></form>
         {note && <p role={error ? 'alert' : 'status'}>{note}</p>}</section>
 }
