@@ -97,11 +97,11 @@ if (command === 'staff-provision') {
         if (connection) { await connection.staff.migrate(); if (adminConnection) await connection.staff.migrateExternalReviewers() }
         if (adminConnection) await adminConnection.staff.migrate()
     } catch (error) {
-    console.error('PostgreSQL initialization:', error instanceof Error ? error.message : 'Unknown error');
-    await Promise.all([connection?.close(), adminConnection?.close()]);
-    db.close();
-    throw Error('Could not initialize PostgreSQL accounts. Check both database URLs, services and permissions.');
-}
+        console.error('PostgreSQL initialization:', error instanceof Error ? error.message : 'Unknown error');
+        await Promise.all([connection?.close(), adminConnection?.close()]);
+        db.close();
+        throw Error('Could not initialize PostgreSQL accounts. Check both database URLs, services and permissions.');
+    }
     const server = createApp(db, { origin: origin.origin, staticDir: resolve('dist'), mail, firebase, organizerFirebase, staff: connection?.staff, adminStaff: adminConnection?.staff, splitAdmin: true, staffMail: mailer, staffPostgresRequired: true })
     server.requestTimeout = 15000; server.headersTimeout = 10000
     server.listen(port, host, () => console.log('ScrimBoard workspace: ' + origin.origin + '/workspace'))
