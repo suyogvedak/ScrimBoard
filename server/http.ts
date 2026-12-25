@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, loadEvent, tx, verifyPassword, type Actor, type Store, type EventRow } from './store.ts'
-import { eligible, register, submit, review, publish, moveSquad, videoId, type DB, type Player, type Tier } from '../src/domain.ts'
+import { MAX_MATCH_SQUADS, eligible, register, submit, review, publish, moveSquad, videoId, type DB, type Player, type Tier } from '../src/domain.ts'
 import { board, checkIn, configureFee } from '../src/fees.ts'
 import { slots, updateRoster, withdraw } from '../src/teams.ts'
 import { completeAccountLink, emailValid, passwordValid, requestAccountLink, tokenValid, type Mailer } from './accounts.ts'
@@ -67,8 +67,11 @@ function publicEvent(db: Store, e: EventRow, verified?: boolean) {
     const { state, allowed } = decode(e)
     return { ...listingStatus(db, e.id, e.owner, verified), id: e.id, title: e.title, organizer: e.organizer, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), moves: state.moves.map(({ reason, ...m }) => ({ ...m, name: state.squads.find(s => s.id === m.squad)?.name })), publishedAt: state.publishedAt }
 }
-export function createApp(db: Store, { origin, staticDir, mail, reviewMode = false, firebase, organizerFirebase, staff, staffMail = mail, staffPostgresRequired = false, dns = lookupTxt }: { origin: string; staticDir?: string; mail?: Mailer; reviewMode?: boolean; firebase?: FirebaseAuth; organizerFirebase?: { project: string; auth: FirebaseAuth }; staff?: StaffStore; staffMail?: Mailer; staffPostgresRequired?: boolean; dns?: TxtLookup }) {
+export function createApp(db: Store, { origin, staticDir, mail, reviewMode = false, firebase, organizerFirebase, staff, adminStaff, splitAdmin = false, staffMail = mail, staffPostgresRequired = false, dns = lookupTxt }: { origin: string; staticDir?: string; mail?: Mailer; reviewMode?: boolean; firebase?: FirebaseAuth; organizerFirebase?: { project: string; auth: FirebaseAuth }; staff?: StaffStore; adminStaff?: StaffStore; splitAdmin?: boolean; staffMail?: Mailer; staffPostgresRequired?: boolean; dns?: TxtLookup }) {
     const org = staff ? postgresOrganizer(staff) : undefined
+    const localAdminToken = (token: string) => /^admin\.[0-9a-f]{64}$/.test(token)
+    const internalAdminToken = (token: string) => 'staff.' + token.slice(6)
+    const split = splitAdmin || !!adminStaff
     const secure = new URL(origin).protocol === 'https:'
     const cookieName = reviewMode ? 'scrim_review_session' : 'scrim_session'
     const assets = new Map<string, { body: Buffer; type: string }>()
@@ -245,13 +248,15 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                 const data = await jsonBody(req), email = asText(data.email, 254).trim().toLowerCase(), password = asText(data.password, (expected === 'captain' && firebase || expected === 'organizer' && organizerFirebase) ? 4096 : 128)
                 const now = Date.now()
                 limitAccountRequest(db, req, email, now)
-                if (!staff && staffPostgresRequired && expected !== 'captain') return fail(503, 'PostgreSQL staff login is not configured.')
-                if (staff && expected !== 'captain') {
+                const loginStaff = expected === 'admin' && split ? adminStaff : staff
+                if (expected === 'admin' && split && !loginStaff) return fail(503, 'Local PostgreSQL Admin login is not configured.')
+                if (!loginStaff && staffPostgresRequired && expected !== 'captain') return fail(503, 'PostgreSQL staff login is not configured.')
+                if (loginStaff && expected !== 'captain') {
                     if (!emailValid(email) || !password) return fail(401, 'Invalid credentials.')
                     const fb = expected === 'organizer' ? organizerFirebase : undefined
                     const verification = data.sendVerification === true
                     if (verification && !fb) return fail(400, 'Organizer Firebase verification is not configured.')
-                    let auth = !verification && passwordValid(password) ? await staff.authenticate(email, password, expected) : null
+                    let auth = !verification && passwordValid(password) ? await loginStaff.authenticate(email, password, expected) : null
                     if (!auth?.verified && fb) {
                         let identity: Awaited<ReturnType<FirebaseAuth['authenticate']>>
                         try { identity = await fb.auth.authenticate(email, password) } catch { return fail(503, 'Organizer Firebase is temporarily unavailable.') }
@@ -261,22 +266,23 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                             return send(res, 200, { ok: true })
                         }
                         if (!identity.verified) return fail(403, 'Verify your Organizer email before signing in. Use Send verification email below.')
-                        let organizer = await staff.firebaseOrganizer(fb.project, identity.uid, email)
+                        let organizer = await loginStaff.firebaseOrganizer(fb.project, identity.uid, email)
                         if (!organizer) {
-                            const existing = await staff.organizerProvider(email)
+                            const existing = await loginStaff.organizerProvider(email)
                             const legacy = legacyOrganizerRecord(db, email)
                             if (existing?.linked || existing?.kind === 'admin' || legacy && legacy.kind !== 'organizer') return fail(401, 'Invalid credentials.')
                             if (existing?.verified || legacy) return fail(409, 'Use Link an existing Organizer account to keep your existing record and events.')
-                            await staff.createFirebaseOrganizer(email, fb.project, identity.uid)
-                            organizer = await staff.firebaseOrganizer(fb.project, identity.uid, email)
+                            await loginStaff.createFirebaseOrganizer(email, fb.project, identity.uid)
+                            organizer = await loginStaff.firebaseOrganizer(fb.project, identity.uid, email)
                         }
                         if (organizer) auth = { ...organizer, verified: true }
                     }
                     if (!auth) return fail(401, 'Invalid credentials.')
                     if (!auth.verified) return fail(403, 'Verify your Organizer email from the Organizer signup page.')
                     ensureStaffReference(db, auth.actor)
-                    const token = await staff.startSession(auth.actor, auth.sessionVersion)
-                    res.setHeader('Set-Cookie', cookie(token, staffSessionSeconds))
+                    const token = await loginStaff.startSession(auth.actor, auth.sessionVersion)
+                    const outward = expected === 'admin' && split ? 'admin.' + token.slice(6) : token
+                    res.setHeader('Set-Cookie', cookie(outward, staffSessionSeconds))
                     return send(res, 200, { email: auth.actor.email, kind: auth.actor.kind })
                 }
                 const row = db.prepare(`SELECT a.id,a.email,a.password,${accountRole} AS kind,
@@ -318,12 +324,22 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                 res.setHeader('Set-Cookie', cookie(token, age)); return send(res, 200, { email: authenticated.email, kind: authenticated.kind })
             }
             const raw = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
-            const storedActor = raw && staff && isStaffSession(raw) ? await staff.session(raw) : actor(db, req, cookieName, !!firebase)
-            const user = (staff || staffPostgresRequired) && storedActor?.kind !== 'captain' && !(raw && isStaffSession(raw)) ? undefined : storedActor
+            let storedActor: Actor | undefined
+            if (raw && localAdminToken(raw)) {
+                const found = split ? await adminStaff?.session(internalAdminToken(raw)) : undefined
+                if (found?.kind === 'admin') storedActor = found
+            } else if (raw && isStaffSession(raw)) {
+                const found = await staff?.session(raw)
+                if (found && (!split || found.kind === 'organizer')) storedActor = found
+            } else {
+                const found = actor(db, req, cookieName, !!firebase)
+                if (found && (found.kind === 'captain' || !(staff || staffPostgresRequired || split))) storedActor = found
+            }
+            const user = storedActor
             if (path === '/api/session' && method === 'GET') return send(res, 200, user ? { email: user.email, kind: user.kind } : null)
             if (path === '/api/logout' && method === 'POST') {
                 const token = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
-                if (token && user) { if (staff && isStaffSession(token)) await staff.signOut(token); else db.prepare('DELETE FROM session WHERE token=?').run(digest(token)) }
+                if (token && user) { if (split && localAdminToken(token)) await adminStaff?.signOut(internalAdminToken(token)); else if (staff && isStaffSession(token)) await staff.signOut(token); else db.prepare('DELETE FROM session WHERE token=?').run(digest(token)) }
                 res.setHeader('Set-Cookie', cookie('', 0)); return send(res, 200, { ok: true })
             }
             if (path === '/api/organizer/verification') {
@@ -360,6 +376,7 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             if (path === '/api/events/create' && method === 'POST') {
                 if (user?.kind !== 'admin' && user?.kind !== 'organizer') return fail(user ? 403 : 401, 'Staff access required.')
                 const data = await jsonBody(req)
+                if (typeof data.capacity !== 'number' || !Number.isInteger(data.capacity) || data.capacity < 2 || data.capacity > MAX_MATCH_SQUADS) return fail(400, `Enter a squad capacity from 2 to ${MAX_MATCH_SQUADS}.`)
                 const owner = user.kind === 'organizer' ? user.id : data.owner
                 if (org && (typeof owner !== 'string' || !isUuid(owner))) return fail(400, 'Choose an organizer.')
                 const profile = org ? await org.profile(String(owner)) : undefined
@@ -529,7 +546,7 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                         }
                         case 'event-settings': {
                             const title = asText(b.title, 80).trim(), organizer = asText(b.organizer, 80).trim(), capacity = asNumber(b.capacity)
-                            if (!title || !organizer || capacity < 2 || capacity > 100) return fail(400, 'Enter a title, organizer name, and 2 to 100 slots.')
+                            if (!title || !organizer || capacity < 2 || capacity > MAX_MATCH_SQUADS) return fail(400, `Enter a title, organizer name, and 2 to ${MAX_MATCH_SQUADS} squad slots.`)
                             if (listingStatus(db, id, e.owner, verifiedOwner).managed && !verifiedOwner && capacity > trialCapacity && capacity > (old.capacity ?? 0)) return fail(403, 'Starter events are limited to 8 slots.')
                             if (capacity < slots(old).filled) return fail(409, 'Capacity cannot be lower than the number of squads already registered.')
                             db.prepare('UPDATE event SET title=?,organizer=? WHERE id=?').run(title, organizer, id)
