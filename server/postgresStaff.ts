@@ -35,6 +35,9 @@ export function staffQueries(sql: PgQuery) {
     }
     return {
         migrate: () => sql.query(SQL).then(() => undefined),
+        // The review actor is authenticated in a separate local database; keep its UUID in
+        // the audit record without copying its account or credential to the Organizer DB.
+        migrateExternalReviewers: () => sql.query('ALTER TABLE scrimboard.organizer_review_log DROP CONSTRAINT IF EXISTS organizer_review_log_reviewer_fkey').then(() => undefined),
         create, authenticate,
         organizerProvider: async (email: string) => {
             const a = await get(email)
