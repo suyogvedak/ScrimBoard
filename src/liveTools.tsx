@@ -32,7 +32,7 @@ export function EventSetup({ role, api, onCreated }: { role: Mode; api: Call; on
             <label>Organization display name<input name="organizer" required maxLength={80} /></label>
             {role === 'admin' && <label><span id="assigned-owner">Organizer account</span><select name="owner" aria-labelledby="assigned-owner" required><option value="">Choose an organizer</option>{people.map(p => <option key={p.id} value={p.id}>{p.email}{p.status ? ' · ' + p.status : ''}</option>)}</select></label>}
             <div className="form-row"><label><span id="event-format">Format</span><select name="format" aria-labelledby="event-format"><option value="open">Open</option><option value="tiered">T1 / T2 / T3</option></select></label><label>Squad slots (max {MAX_MATCH_SQUADS})<input name="capacity" type="number" min="2" max={MAX_MATCH_SQUADS} defaultValue="8" required /></label></div>
-            <p>Starter organizers: up to 8 squads. Verified organizers: up to {MAX_MATCH_SQUADS} squads (4 players each).</p>
+            <p>Starter organizers: up to 8 squads. Verified organizers: up to {MAX_MATCH_SQUADS} squads (4 active players each, plus one optional substitute on the roster).</p>
             <button className="primary" disabled={busy || role === 'admin' && !people.length}>Create event</button></form>
         {note && <p role={error ? 'alert' : 'status'}>{note}</p>}</section>
 }
