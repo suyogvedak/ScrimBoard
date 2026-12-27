@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest, loadEvent, tx, verifyPassword, type Actor, type Store, type EventRow } from './store.ts'
-import { MAX_MATCH_SQUADS, eligible, register, submit, review, publish, moveSquad, videoId, type DB, type Player, type Tier } from '../src/domain.ts'
+import { MAX_MATCH_SQUADS, REQUIRED_PLAYERS, MAX_ROSTER_PLAYERS, eligible, register, submit, review, publish, moveSquad, videoId, type DB, type Player, type Tier } from '../src/domain.ts'
 import { board, checkIn, configureFee } from '../src/fees.ts'
 import { slots, updateRoster, withdraw } from '../src/teams.ts'
 import { completeAccountLink, emailValid, passwordValid, requestAccountLink, tokenValid, type Mailer } from './accounts.ts'
@@ -23,7 +23,7 @@ const duration = 12 * 3600
 const isUuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
 type Data = Record<string, unknown>
 const asText = (p: unknown, limit = 200): string => typeof p === 'string' && p.length <= limit ? p : fail(400, 'Invalid text field.')
-const asPlayers = (p: unknown): Player[] => Array.isArray(p) && p.length === 4 ? p.map(row => ({ name: asText(row?.name, 32).trim(), uid: asText(row?.uid, 20).trim(), verified: false })) : fail(400, 'Exactly four players are required.')
+const asPlayers = (p: unknown): Player[] => Array.isArray(p) && p.length >= REQUIRED_PLAYERS && p.length <= MAX_ROSTER_PLAYERS ? p.map(row => ({ name: asText(row?.name, 32).trim(), uid: asText(row?.uid, 20).trim(), verified: false })) : fail(400, 'Four players are required; one substitute is optional.')
 function asNumber(x: unknown) { return typeof x === 'number' && Number.isInteger(x) ? x : fail(400, 'Expected an integer.') }
 function parseProof(x: unknown) {
     if (x === undefined || x === '') return null
@@ -65,7 +65,12 @@ function actor(db: Store, req: IncomingMessage, cookieName: string, firebaseEnab
 const decode = (e: EventRow) => ({ state: JSON.parse(e.state) as DB, allowed: JSON.parse(e.tiers) as Tier[] })
 function publicEvent(db: Store, e: EventRow, verified?: boolean) {
     const { state, allowed } = decode(e)
-    return { ...listingStatus(db, e.id, e.owner, verified), id: e.id, title: e.title, organizer: e.organizer, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), moves: state.moves.map(({ reason, ...m }) => ({ ...m, name: state.squads.find(s => s.id === m.squad)?.name })), publishedAt: state.publishedAt }
+    return {
+        ...listingStatus(db, e.id, e.owner, verified), id: e.id, title: e.title, organizer: e.organizer, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), matchStandings: Object.fromEntries(state.matches.map(m => {
+            const b = board(state, m.tier, m.id)
+            return [m.id, { ...b, scored: b.scored.map(row => ({ ...row, place: state.published.find(r => r.state === 'Approved' && r.match === m.id && r.squad === row.id)?.place })) }]
+        })), moves: state.moves.map(({ reason, ...m }) => ({ ...m, name: state.squads.find(s => s.id === m.squad)?.name })), publishedAt: state.publishedAt
+    }
 }
 export function createApp(db: Store, { origin, staticDir, mail, reviewMode = false, firebase, organizerFirebase, staff, adminStaff, splitAdmin = false, staffMail = mail, staffPostgresRequired = false, dns = lookupTxt }: { origin: string; staticDir?: string; mail?: Mailer; reviewMode?: boolean; firebase?: FirebaseAuth; organizerFirebase?: { project: string; auth: FirebaseAuth }; staff?: StaffStore; adminStaff?: StaffStore; splitAdmin?: boolean; staffMail?: Mailer; staffPostgresRequired?: boolean; dns?: TxtLookup }) {
     const org = staff ? postgresOrganizer(staff) : undefined
@@ -479,7 +484,7 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
             }
             if (route !== 'action' || file || method !== 'POST') return fail(404, 'Not found.')
             const b = await jsonBody(req), action = asText(b.action, 32)
-            const staffActions = ['verify', 'review', 'publish', 'edit', 'release', 'move', 'fee', 'stream', 'add-match', 'release-room', 'hide-room', 'redeem-pass', 'event-settings', 'set-listing']
+            const staffActions = ['verify', 'review', 'correct-results', 'publish', 'edit', 'release', 'move', 'fee', 'stream', 'add-match', 'update-match', 'start-match', 'end-match', 'release-room', 'hide-room', 'redeem-pass', 'event-settings', 'set-listing']
             const captain = ['register', 'check-in', 'submit', 'withdraw', 'invite-alternate', 'accept-alternate', 'decline-alternate', 'revoke-alternate']
             if (staffActions.includes(action) && !owns || captain.includes(action) && current.kind !== 'captain') return fail(403, 'Not permitted for this event.')
             if (!staffActions.includes(action) && !captain.includes(action)) return fail(400, 'Unknown action.')
@@ -534,6 +539,34 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                             target = asText(b.result, 64); const decision = b.decision; if (decision !== 'Approved' && decision !== 'Returned') return fail(400, 'Invalid review decision.')
                             next = review(old, target, decision, asText(b.note ?? '', 300)); break
                         }
+                        case 'correct-results': {
+                            const matchId = asText(b.match, 64), reason = asText(b.reason, 300).trim()
+                            if (!old.matches.some(m => m.id === matchId)) return fail(404, 'Match not found for this event.')
+                            if (!reason || !Array.isArray(b.changes) || b.changes.length < 1 || b.changes.length > MAX_MATCH_SQUADS) return fail(400, 'Choose results and enter a correction reason.')
+                            const updates = new Map<string, { place: number; finishes: number }>()
+                            const trace: { result: string; from: { place: number; finishes: number; state: string }; to: { place: number; finishes: number; state: string } }[] = []
+                            for (const v of b.changes) {
+                                if (!v || typeof v !== 'object' || Array.isArray(v)) return fail(400, 'Invalid result correction.')
+                                const rid = asText(v.id, 64), place = asNumber(v.place), finishes = asNumber(v.finishes)
+                                if (updates.has(rid) || place < 1 || place > MAX_MATCH_SQUADS || finishes < 0 || finishes > 100) return fail(400, `Enter a placement from 1 to ${MAX_MATCH_SQUADS} and finishes from 0 to 100.`)
+                                const row = old.submissions.find(r => r.id === rid && r.match === matchId)
+                                if (!row) return fail(404, 'Result not found for this match.')
+                                if (row.place !== v.expectedPlace || row.finishes !== v.expectedFinishes || row.state !== v.expectedState) return fail(409, 'A result changed. Reload and review the current scores.')
+                                if (row.place === place && row.finishes === finishes) continue
+                                updates.set(rid, { place, finishes })
+                                trace.push({ result: rid, from: { place: row.place, finishes: row.finishes, state: row.state }, to: { place, finishes, state: row.state === 'Returned' ? 'Pending' : row.state } })
+                            }
+                            if (!updates.size) return fail(400, 'No score changes to save.')
+                            const submissions = old.submissions.map(r => {
+                                const change = updates.get(r.id)
+                                return change ? { ...r, ...change, state: (r.state === 'Returned' ? 'Pending' : r.state) as typeof r.state, note: reason } : r
+                            })
+                            const approved = submissions.filter(r => r.match === matchId && r.state === 'Approved')
+                            if (new Set(approved.map(r => r.place)).size !== approved.length) return fail(409, 'Two approved squads cannot have the same placement. Correct both ranks in one save.')
+                            next = { ...old, submissions }
+                            target = JSON.stringify({ match: matchId, reason, changes: trace })
+                            break
+                        }
                         case 'publish': next = publish(old); target = id; break
                         case 'edit': target = asText(b.squad, 64); next = updateRoster(old, target, asText(b.name, 32), asPlayers(b.players)); if (!eligible(next.squads.find(s => s.id === target))) db.prepare('DELETE FROM checkin_pass WHERE event_id=? AND squad_id=?').run(id, target); break
                         case 'release': target = asText(b.squad, 64); next = withdraw(old, target, 'Organizer', asText(b.reason, 160)); db.prepare('DELETE FROM alternate_captain WHERE event_id=? AND squad_id=?').run(id, target); db.prepare('DELETE FROM checkin_pass WHERE event_id=? AND squad_id=?').run(id, target); break
@@ -562,6 +595,31 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                             if (!allowed.includes(tier) || !title || !map || !time) return fail(400, 'Fill in a title, map, time, and valid tier.')
                             target = crypto.randomUUID(); next = { ...old, matches: [...old.matches, { id: target, tier, title, map, time, status: 'Scheduled' }] }; break
                         }
+                        case 'update-match': {
+                            target = asText(b.match, 64)
+                            const match = old.matches.find(m => m.id === target)
+                            if (!match) return fail(404, 'Match not found for this event.')
+                            if (match.status !== 'Scheduled') return fail(409, 'Match settings are locked once a match goes live.')
+                            if (b.status !== undefined && b.status !== match.status) return fail(409, 'Use Start match or Match ended to change status.')
+                            const tier = b.tier as Tier, title = asText(b.title, 60).trim(), map = asText(b.map, 32).trim(), time = asText(b.time, 50).trim()
+                            if (!allowed.includes(tier) || !title || !map || !time) return fail(400, 'Fill in a title, map, time, and valid tier.')
+                            const locked = old.submissions.some(r => r.match === target) || old.published.some(r => r.match === target) || activeRooms(db, id).some(r => r.matchId === target)
+                            if (tier !== match.tier && locked) return fail(409, 'The lobby tier is locked while room details are released or results exist.')
+                            next = { ...old, matches: old.matches.map(m => m.id === target ? { ...m, title, map, time, tier } : m) }
+                            break
+                        }
+                        case 'start-match':
+                        case 'end-match': {
+                            target = asText(b.match, 64)
+                            const match = old.matches.find(m => m.id === target)
+                            if (!match) return fail(404, 'Match not found for this event.')
+                            const expected = action === 'start-match' ? 'Scheduled' : 'Live'
+                            if (match.status !== expected) return fail(409, action === 'start-match' ? 'Only a scheduled match can go live.' : 'Only a live match can be ended.')
+                            const status = action === 'start-match' ? 'Live' as const : 'Ended' as const
+                            if (action === 'end-match') hideRoom(db, id, target)
+                            next = { ...old, matches: old.matches.map(m => m.id === target ? { ...m, status } : m) }
+                            break
+                        }
                         case 'redeem-pass': {
                             const token = asText(b.token, 80).replace(/[\s-]/g, '').toLowerCase()
                             if (!/^(?:[a-f0-9]{16}|[a-f0-9]{64})$/.test(token)) return fail(400, 'Invalid check-in pass.')
@@ -575,8 +633,10 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                         case 'release-room':
                         case 'hide-room': {
                             target = asText(b.match, 64)
-                            if (!old.matches.some(m => m.id === target)) return fail(404, 'Match not found for this event.')
+                            const match = old.matches.find(m => m.id === target)
+                            if (!match) return fail(404, 'Match not found for this event.')
                             if (action === 'release-room') {
+                                if (match.status !== 'Scheduled' && match.status !== 'Live') return fail(409, 'Room details cannot be released for an ended match.')
                                 const roomCode = asText(b.roomCode, 32), roomPassword = asText(b.roomPassword, 32)
                                 if (!/^[a-zA-Z0-9-]{1,32}$/.test(roomCode) || !/^[!-~]{1,32}$/.test(roomPassword)) return fail(400, 'Enter the BGMI room ID and room password without spaces.')
                                 releaseRoom(db, id, target, roomCode, roomPassword)
@@ -585,9 +645,10 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                         }
                         case 'stream': {
                             target = asText(b.match, 64); const raw = asText(b.url, 500).trim(); const v = raw ? videoId(raw) : undefined
-                            const status = b.status
-                            if (!old.matches.some(m => m.id === target) || raw && !v || status !== 'Scheduled' && status !== 'Live' && status !== 'Replay') return fail(400, 'Invalid match, status, or YouTube URL.')
-                            next = { ...old, matches: old.matches.map(m => m.id === target ? { ...m, stream: v || undefined, status } : m) }; break
+                            const match = old.matches.find(m => m.id === target)
+                            if (!match || raw && !v) return fail(400, 'Invalid match or YouTube URL.')
+                            if (b.status !== undefined && b.status !== match.status) return fail(409, 'Broadcast settings cannot change the match status. Use Start match or Match ended.')
+                            next = { ...old, matches: old.matches.map(m => m.id === target ? { ...m, stream: v || undefined } : m) }; break
                         }
                         default: return fail(400, 'Unknown action.')
                     }
