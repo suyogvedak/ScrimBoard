@@ -1,6 +1,8 @@
 export const tiers = ['T3', 'T2', 'T1', 'Open'] as const
 export type Tier = (typeof tiers)[number]
 export const MAX_MATCH_SQUADS = 25
+export const REQUIRED_PLAYERS = 4
+export const MAX_ROSTER_PLAYERS = 5
 export const DEFAULT_SQUAD_CAPACITY = 16
 export const placement = [10, 6, 5, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 export type Player = { name: string; uid: string; verified: boolean }
@@ -9,7 +11,7 @@ export type PaymentMethod = (typeof paymentMethods)[number]
 export type EventFee = { paise: number; methods: PaymentMethod[] }
 export type FeeRecord = EventFee & { status: 'Unpaid' | 'Failed' | 'Paid'; via?: PaymentMethod; ref?: string }
 export type Squad = { id: string; name: string; tier: Tier; players: Player[]; checked: boolean; verified: boolean; payment?: FeeRecord; withdrawn?: { by: 'Captain' | 'Organizer'; reason: string; at: string } }
-export type Match = { id: string; title: string; map: string; tier: Tier; time: string; stream?: string; status: 'Scheduled' | 'Live' | 'Replay' }
+export type Match = { id: string; title: string; map: string; tier: Tier; time: string; stream?: string; status: 'Scheduled' | 'Live' | 'Ended' | 'Replay' }
 export type Submission = { id: string; match: string; squad: string; place: number; finishes: number; state: 'Pending' | 'Approved' | 'Returned'; note: string; proof?: string; squadName?: string }
 export type Move = { id: string; squad: string; from: Tier; to: Tier; at: string; reason: string }
 export type DB = { squads: Squad[]; matches: Match[]; submissions: Submission[]; published: Submission[]; moves: Move[]; publishedAt: string | null; fee?: EventFee; feeConfigured?: boolean; capacity?: number }
@@ -63,7 +65,7 @@ export function review(db: DB, id: string, state: 'Approved' | 'Returned', note:
 }
 export const registrationCapacity = (db: DB) => Math.min(db.capacity ?? DEFAULT_SQUAD_CAPACITY, MAX_MATCH_SQUADS)
 export function validateRoster(db: DB, name: string, players: Player[]) {
-    if (!name.trim() || name.trim().length > 32 || players.length !== 4 || players.some(p => !p.name.trim() || p.name.length > 32 || !/^\d{5,20}$/.test(p.uid))) throw new Error('Add a squad name and four player names with numeric UIDs.')
+    if (!name.trim() || name.trim().length > 32 || (players.length < REQUIRED_PLAYERS || players.length > MAX_ROSTER_PLAYERS) || players.some(p => !p.name.trim() || p.name.length > 32 || !/^\d{5,20}$/.test(p.uid))) throw new Error('Add a squad name and four required in-game names with numeric UIDs. The optional substitute needs both an in-game name and UID.')
     const ids = players.map(p => p.uid)
     if (new Set(ids).size !== ids.length || db.squads.some(s => !s.withdrawn && s.players.some(p => ids.includes(p.uid)))) throw new Error('A player UID is already in this event.')
 }
