@@ -1,3 +1,4 @@
+import { ensureIdentity, myProfile, ownerIdentity, publicOrganizer, publicOrganizerOwner, saveIdentity } from './profiles.ts'
 import QRCode from 'qrcode'
 import { checkDnsProof, decideOrgReview, listOrgReviews, listingStatus, lookupTxt, organizerProfile, organizerVerified, requestOrgReview, startProof, trialCapacity, type TxtLookup } from './organizerVerification.ts'
 import { allowFirebasePlayerReset, registerFirebaseIdentity, resolveFirebasePlayer, type FirebaseAuth } from './firebaseAuth.ts'
@@ -65,8 +66,9 @@ function actor(db: Store, req: IncomingMessage, cookieName: string, firebaseEnab
 const decode = (e: EventRow) => ({ state: JSON.parse(e.state) as DB, allowed: JSON.parse(e.tiers) as Tier[] })
 function publicEvent(db: Store, e: EventRow, verified?: boolean) {
     const { state, allowed } = decode(e)
+    const listing = listingStatus(db, e.id, e.owner, verified), identity = ownerIdentity(db, e.owner, e.organizer)
     return {
-        ...listingStatus(db, e.id, e.owner, verified), id: e.id, title: e.title, organizer: e.organizer, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), matchStandings: Object.fromEntries(state.matches.map(m => {
+        ...listing, id: e.id, title: e.title, organizer: identity.name, eventOrganizer: e.organizer, organizerPublicId: listing.listed ? identity.publicId : undefined, tiers: allowed, revision: e.revision, slots: slots(state), fee: state.fee, matches: state.matches, standings: Object.fromEntries(allowed.map(t => [t, board(state, t)])), matchStandings: Object.fromEntries(state.matches.map(m => {
             const b = board(state, m.tier, m.id)
             return [m.id, { ...b, scored: b.scored.map(row => ({ ...row, place: state.published.find(r => r.state === 'Approved' && r.match === m.id && r.squad === row.id)?.place })) }]
         })), moves: state.moves.map(({ reason, ...m }) => ({ ...m, name: state.squads.find(s => s.id === m.squad)?.name })), publishedAt: state.publishedAt
@@ -341,6 +343,25 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                 if (found && (found.kind === 'captain' || !(staff || staffPostgresRequired || split))) storedActor = found
             }
             const user = storedActor
+            if (path === '/api/profile' && (method === 'GET' || method === 'POST')) {
+                if (!user || user.kind === 'admin') return fail(user ? 403 : 401, 'Player or Organizer access required.')
+                if (user.kind === 'organizer' && staff) ensureStaffReference(db, user)
+                if (method === 'POST') {
+                    const data = await jsonBody(req)
+                    try { saveIdentity(db, user, data) } catch (e) { return fail(400, e instanceof Error ? e.message : 'Invalid profile.') }
+                }
+                ensureIdentity(db, user.id)
+                const verified = user.kind === 'organizer' ? (org ? (await org.verified([user.id])).has(user.id) : organizerVerified(db, user.id)) : undefined
+                return send(res, 200, myProfile(db, user, verified))
+            }
+            const publicOrg = /^\/api\/organizers\/([a-f0-9]{32})$/.exec(path)
+            if (publicOrg && method === 'GET') {
+                const owner = publicOrganizerOwner(db, publicOrg[1])
+                if (!owner) return fail(404, 'Organizer profile not found.')
+                const verified = org ? isUuid(owner) && (await org.verified([owner])).has(owner) : organizerVerified(db, owner)
+                const profile = publicOrganizer(db, owner, verified)
+                return profile ? send(res, 200, profile) : fail(404, 'Organizer profile not found.')
+            }
             if (path === '/api/session' && method === 'GET') return send(res, 200, user ? { email: user.email, kind: user.kind } : null)
             if (path === '/api/logout' && method === 'POST') {
                 const token = req.headers.cookie?.split(';').map(s => s.trim()).find(s => s.startsWith(cookieName + '='))?.slice(cookieName.length + 1)
