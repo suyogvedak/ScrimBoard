@@ -11,6 +11,6 @@ export function updateRoster(db: DB, id: string, name: string, players: Player[]
     const squad = db.squads.find(s => s.id === id)
     if (!squad || squad.withdrawn) throw Error('Only active registrations can be edited.')
     validateRoster({ ...db, squads: db.squads.filter(s => s.id !== id) }, name, players)
-    const samePlayers = squad.players.every((p, i) => p.uid === players[i].uid && p.name === players[i].name)
+    const samePlayers = squad.players.length === players.length && squad.players.every((p, i) => p.uid === players[i].uid && p.name === players[i].name)
     return { ...db, submissions: db.submissions.map(r => r.squad === id ? { ...r, squadName: r.squadName ?? squad.name } : r), published: db.published.map(r => r.squad === id ? { ...r, squadName: r.squadName ?? squad.name } : r), squads: db.squads.map(s => s.id === id ? { ...s, name: name.trim(), players: samePlayers ? s.players : players.map(p => ({ ...p, verified: false })), verified: samePlayers ? s.verified : false, checked: samePlayers ? s.checked : false } : s) }
 }
