@@ -2,12 +2,12 @@ import { ArrowRight, CalendarDays, Crosshair, Film, Gamepad2, LayoutGrid, Menu, 
 import { useState, type ReactNode } from 'react'
 import { portals } from './liveTools.tsx'
 
-export type View = 'events' | 'standings' | 'watch' | 'matchday' | 'control' | 'review' | 'orgverify' | 'account'
-export type EventSummary = { verifiedOrganizer?: boolean; id: string; title: string; organizer: string; tiers: string[]; slots: { filled: number; capacity: number }; matches: { id: string; stream?: string }[] }
+export type View = 'events' | 'standings' | 'watch' | 'matchday' | 'control' | 'review' | 'orgverify' | 'account' | 'profile' | 'orgprofile'
+export type EventSummary = { verifiedOrganizer?: boolean; organizerPublicId?: string; id: string; title: string; organizer: string; tiers: string[]; slots: { filled: number; capacity: number }; matches: { id: string; stream?: string }[] }
 export const publicViews = ['events', 'standings', 'watch'] as const
 export const isPublicView = (view: View): view is (typeof publicViews)[number] => publicViews.some(item => item === view)
-const icons = { events: CalendarDays, standings: Trophy, watch: Film, matchday: Gamepad2, control: SlidersHorizontal, review: ShieldCheck, orgverify: ShieldCheck, account: UsersRound }
-export const names: Record<View, string> = { events: 'Events', standings: 'Standings', watch: 'Watch', matchday: 'Match Day', control: 'Control Room', review: 'Review Queue', orgverify: 'Organizer Verification', account: 'Account' }
+const icons = { events: CalendarDays, standings: Trophy, watch: Film, matchday: Gamepad2, control: SlidersHorizontal, review: ShieldCheck, orgverify: ShieldCheck, account: UsersRound, profile: UsersRound, orgprofile: UsersRound }
+export const names: Record<View, string> = { events: 'Events', standings: 'Standings', watch: 'Watch', matchday: 'Match Day', control: 'Control Room', review: 'Review Queue', orgverify: 'Organizer Verification', account: 'Account', profile: 'My Profile', orgprofile: 'Organizer Profile' }
 export function initialView(): View {
     const path = window.location.pathname.slice(1)
     if (publicViews.some(view => view === path)) return path as (typeof publicViews)[number]
@@ -23,7 +23,7 @@ export function eventHref(id: string, view: View = 'standings') {
 
 export function SiteFrame({ children, active, view, role, onNavigate }: { children: ReactNode; active: boolean; view: View; role?: string; onNavigate: (view: View) => void }) {
     const [mobile, setMobile] = useState(false)
-    const roleLinks: View[] = role === 'organizer' ? ['control', 'review'] : role === 'captain' ? ['matchday'] : role === 'admin' ? ['orgverify', 'control'] : []
+    const roleLinks: View[] = role === 'organizer' ? ['control', 'review', 'profile'] : role === 'captain' ? ['matchday', 'profile'] : role === 'admin' ? ['orgverify', 'control'] : []
     const links = [...publicViews, ...roleLinks, ...(role ? ['account' as const] : [])]
     const home = window.location.pathname === '/' && !active
     return <div className="sb-site"><a className="sb-skip" href="#main-content">Skip to content</a>
@@ -71,7 +71,7 @@ export function EventCards({ events, onOpen }: { events: EventSummary[]; onOpen?
     return <div className="sb-card-grid sb-event-grid">{events.map(event => {
         const full = event.slots.filled >= event.slots.capacity, percent = Math.round(event.slots.filled / event.slots.capacity * 100)
         return <article key={event.id} className="sb-event-card">
-            <div className="sb-event-top"><span className="sb-mini-mark"><CalendarDays size={18} /></span><span className="sb-pill">{full ? 'Full' : 'Spots available'}</span></div><p>{event.organizer}{event.verifiedOrganizer ? ' · Verified organizer' : ''}</p><h3>{event.title}</h3>
+            <div className="sb-event-top"><span className="sb-mini-mark"><CalendarDays size={18} /></span><span className="sb-pill">{full ? 'Full' : 'Spots available'}</span></div><p>{event.organizerPublicId ? <a className="sb-organizer-link" href={'/workspace?view=orgprofile&org=' + encodeURIComponent(event.organizerPublicId)}>{event.organizer}</a> : event.organizer}{event.verifiedOrganizer ? ' · Verified organizer' : ''}</p><h3>{event.title}</h3>
             <div className="sb-event-meta"><span>{event.tiers.length === 1 ? event.tiers[0] : event.tiers.join(' / ')}</span><span>{event.matches.length} {event.matches.length === 1 ? 'match' : 'matches'}</span></div>
             <div className="sb-progress" aria-hidden="true"><span style={{ width: Math.max(0, Math.min(100, percent)) + '%' }} /></div><div className="sb-event-bottom"><span>{event.slots.filled}/{event.slots.capacity} slots used</span><a href={eventHref(event.id)} onClick={onOpen ? e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onOpen(event.id) } : undefined}>Open event <ArrowRight size={15} /></a></div>
         </article>
