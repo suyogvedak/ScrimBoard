@@ -1,3 +1,4 @@
+import { AdminDashboard } from './adminDashboard.tsx'
 import { ProfilePage, PublicOrganizerPage } from './profilePages.tsx'
 import React, { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { MAX_MATCH_SQUADS, REQUIRED_PLAYERS, type DB, type Squad, type Tier } from './domain.ts'
@@ -58,7 +59,7 @@ export function ServerWorkspace() {
     const [eventsLoading, setEventsLoading] = useState(true), [eventsError, setEventsError] = useState(false)
     const eventRequest = useRef(0)
     function navigate(next: View, eventId = id) {
-        if (['orgverify', 'profile', 'account'].includes(next)) eventId = ''
+        if (['orgverify', 'profile', 'account', 'admindash'].includes(next)) eventId = ''
         setView(next)
         const url = eventHref(eventId, next)
         setId(eventId)
@@ -120,7 +121,7 @@ export function ServerWorkspace() {
         const sync = () => api<Workspace>('events/' + id + '/workspace').then(d => { if (!stopped) setWork(d) }).catch(() => { if (!stopped) setWork(null) })
         setWork(null); void sync(); const timer = setInterval(sync, 5000); return () => { stopped = true; clearInterval(timer) }
     }, [id, active])
-    useEffect(() => { void refresh().catch(() => { }); const timer = setInterval(() => refresh().catch(() => { }), 5000); return () => clearInterval(timer) }, [refresh, session])
+    useEffect(() => { if (view === 'admindash') return; void refresh().catch(() => { }); const timer = setInterval(() => refresh().catch(() => { }), 5000); return () => clearInterval(timer) }, [refresh, session, view])
     const act = async (fn: () => Promise<unknown>, done: string) => { setBusy(true); setError(false); setNotice(''); try { await fn(); setNotice(done) } catch (e) { setError(true); setNotice(e instanceof Error ? e.message : 'Could not complete action.') } finally { setBusy(false) } }
     const send = (data: object, done = 'Saved.') => act(async () => { await api('events/' + id + '/action', data); await Promise.all([refresh(), api<Workspace>('events/' + id + '/workspace').then(setWork)]) }, done)
     const submitForm = (e: FormEvent<HTMLFormElement>, fn: (f: FormData) => void) => { e.preventDefault(); fn(new FormData(e.currentTarget)) }
@@ -136,7 +137,7 @@ export function ServerWorkspace() {
     const home = window.location.pathname === '/' && !session && !loading && !window.location.search
     const signIn = !!portal && !active
     const title = view === 'control' && active?.kind === 'admin' ? 'Admin Tools' : names[view]
-    const roleViewAllowed = view === 'profile' ? active?.kind === 'captain' || active?.kind === 'organizer' : view === 'matchday' ? active?.kind === 'captain' : view === 'review' ? active?.kind === 'organizer' : view === 'orgverify' ? active?.kind === 'admin' : view === 'control' ? active?.kind === 'organizer' || active?.kind === 'admin' : true
+    const roleViewAllowed = view === 'admindash' ? active?.kind === 'admin' : view === 'profile' ? active?.kind === 'captain' || active?.kind === 'organizer' : view === 'matchday' ? active?.kind === 'captain' : view === 'review' ? active?.kind === 'organizer' : view === 'orgverify' ? active?.kind === 'admin' : view === 'control' ? active?.kind === 'organizer' || active?.kind === 'admin' : true
     if (home) return <SiteFrame active={false} view={view} onNavigate={navigate}>{status && <div className="sb-container">{status}</div>}<Home events={events.filter(event => event.listed)} /></SiteFrame>
     if (signup) {
         const label = signup === 'player' ? 'Player' : signup === 'organizer' ? 'Organizer' : 'Admin'
@@ -158,18 +159,19 @@ export function ServerWorkspace() {
     </ArenaAuth></SiteFrame>
     return <SiteFrame active view={view} role={active?.kind} onNavigate={navigate}><main id="main-content" className="sb-container sb-workspace">
         <div className="sb-breadcrumb"><a href="/">ScrimBoard</a><ChevronRight size={15} /><span>{title}</span></div>
-        <section className="sb-work-head"><div><p className="sb-kicker"><span /> {active ? 'YOUR WORKSPACE' : 'EVENT DIRECTORY'}</p><h1>{title}<span>.</span></h1><p>{view === 'events' ? 'Choose an event to see its standings or open your workspace.' : view === 'watch' ? 'Follow organizer-provided live streams and replays.' : view === 'standings' ? 'Track published scores and tier movement.' : view === 'review' ? 'Verify submissions before releasing scores to the board.' : view === 'orgverify' ? 'Review Organizer proof requests and manage verification status.' : view === 'matchday' ? 'Get your squad ready, check in, and submit your results.' : view === 'account' ? 'Manage your sign-in session.' : view === 'profile' ? 'Manage your identity and view account-linked performance.' : view === 'orgprofile' ? 'Explore this organizer’s public events.' : 'Set up events and manage match-day operations.'}</p></div>
+        <section className="sb-work-head"><div><p className="sb-kicker"><span /> {active ? 'YOUR WORKSPACE' : 'EVENT DIRECTORY'}</p><h1>{title}<span>.</span></h1><p>{view === 'events' ? 'Choose an event to see its standings or open your workspace.' : view === 'watch' ? 'Follow organizer-provided live streams and replays.' : view === 'standings' ? 'Track published scores and tier movement.' : view === 'review' ? 'Verify submissions before releasing scores to the board.' : view === 'orgverify' ? 'Review Organizer proof requests and manage verification status.' : view === 'matchday' ? 'Get your squad ready, check in, and submit your results.' : view === 'account' ? 'Manage your sign-in session.' : view === 'profile' ? 'Manage your identity and view account-linked performance.' : view === 'orgprofile' ? 'Explore this organizer’s public events.' : view === 'admindash' ? 'Monitor platform activity and manage organizer access.' : 'Set up events and manage match-day operations.'}</p></div>
             {active && view === 'events' && (active.kind === 'organizer' || active.kind === 'admin') && <button className="primary" type="button" onClick={() => navigate('control')}>Create an event <ChevronRight size={17} /></button>}
         </section>
         {status}
         {isPublicView(view) && eventsError && <p role="alert" className="flash sb-notice error">Could not load events. <button type="button" className="secondary" onClick={() => void refresh().catch(() => { })}>Retry</button></p>}
         {view === 'events' && <section className="sb-section" aria-label="Event directory"><div className="sb-directory-tools"><label>Search events<input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Event or organizer" /></label><p>{visibleEvents.length} {visibleEvents.length === 1 ? 'event' : 'events'}</p></div>
             {eventsLoading ? <p role="status">Loading events…</p> : eventsError && !visibleEvents.length ? null : search && !visibleEvents.length ? <div className="sb-empty"><CircleHelp size={22} /><div><strong>No matching events</strong><p>Try another event or organizer name.</p></div></div> : <EventCards events={visibleEvents} onOpen={openEvent} />}</section>}
+        {view === 'admindash' && active?.kind === 'admin' && <AdminDashboard api={api} />}
         {view === 'profile' && active && (active.kind === 'captain' || active.kind === 'organizer') && <ProfilePage key={active.kind + ':' + active.email} api={api} email={active.email} onSaved={() => void refresh().catch(() => { })} />}
         {view === 'orgprofile' && <PublicOrganizerPage api={api} id={new URLSearchParams(window.location.search).get('org') ?? ''} />}
         {view === 'account' && <section className="card pad workspace-panel"><h2>Account</h2>{authStatus}{session ? account : <nav className="sb-inline-links" aria-label="Sign-in portals">{portals.map(([path, label]) => <a key={path} href={path}>{label} sign-in</a>)}</nav>}</section>}
-        {!['events', 'account', 'orgverify', 'profile', 'orgprofile'].includes(view) && roleViewAllowed && <section className="sb-event-picker" aria-label="Find an event"><CalendarDays size={21} /><label htmlFor="active-event">Active event</label><select id="active-event" value={event?.id ?? ''} onChange={e => choose(e.target.value)}><option value="" disabled={isPublicView(view) && eventOptions.length > 0}>Choose an event</option>{eventOptions.map(e => <option value={e.id} key={e.id}>{e.organizer} · {e.title}</option>)}</select>{event && <span>{event.slots.filled}/{event.slots.capacity} slots used</span>}</section>}
-        {!roleViewAllowed && <div className="sb-empty"><CircleHelp size={23} /><div><strong>Sign in to this workspace</strong><p>This area is available only to the matching account type.</p></div><a href={view === 'matchday' ? '/login/player?' + new URLSearchParams({ view, event: id }) : view === 'orgverify' ? '/login/admin?view=orgverify' : '/login/organizer'}>Go to sign-in</a></div>}
+        {!['events', 'account', 'orgverify', 'profile', 'orgprofile', 'admindash'].includes(view) && roleViewAllowed && <section className="sb-event-picker" aria-label="Find an event"><CalendarDays size={21} /><label htmlFor="active-event">Active event</label><select id="active-event" value={event?.id ?? ''} onChange={e => choose(e.target.value)}><option value="" disabled={isPublicView(view) && eventOptions.length > 0}>Choose an event</option>{eventOptions.map(e => <option value={e.id} key={e.id}>{e.organizer} · {e.title}</option>)}</select>{event && <span>{event.slots.filled}/{event.slots.capacity} slots used</span>}</section>}
+        {!roleViewAllowed && <div className="sb-empty"><CircleHelp size={23} /><div><strong>Sign in to this workspace</strong><p>This area is available only to the matching account type.</p></div><a href={view === 'matchday' ? '/login/player?' + new URLSearchParams({ view, event: id }) : view === 'orgverify' || view === 'admindash' ? '/login/admin?view=' + view : '/login/organizer'}>Go to sign-in</a></div>}
         {roleViewAllowed && !event && ['standings', 'watch', 'matchday', 'review'].includes(view) && (!isPublicView(view) || !eventsError) && (eventsLoading ? <p role="status">Loading events…</p> : <div className="sb-empty"><CalendarDays size={23} /><div><strong>{id ? 'Event not available' : isPublicView(view) && !eventOptions.length ? 'No public events yet' : 'Choose an event to get started'}</strong><p>{id ? 'Check the organizer’s link or choose a listed event.' : isPublicView(view) && !eventOptions.length ? 'Use the organizer’s link for a link-only event.' : 'The event’s information will appear here.'}</p></div></div>)}
         {view === 'control' && active?.kind === 'organizer' && <OrganizerVerification api={api} />}
         {view === 'orgverify' && active?.kind === 'admin' && <OrganizerReview api={api} />}
