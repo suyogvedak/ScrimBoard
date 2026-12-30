@@ -66,14 +66,21 @@ export function Home({ events }: { events: EventSummary[] }) {
     </main>
 }
 
-export function EventCards({ events, onOpen }: { events: EventSummary[]; onOpen?: (event: string) => void }) {
+export function EventHost({ event }: { event: EventSummary }) {
+    return <div className="sb-event-host"><span className="sb-host-label">Hosted by</span>{event.organizerPublicId ? <a className="sb-organizer-link" href={'/workspace?view=orgprofile&org=' + encodeURIComponent(event.organizerPublicId)}>{event.organizer} <ArrowRight size={14} aria-hidden="true" /></a> : <strong>{event.organizer}</strong>}{event.verifiedOrganizer && <span className="sb-verified-host"><ShieldCheck size={14} aria-hidden="true" /> Verified organizer</span>}</div>
+}
+export function EventCards({ events, onOpen, role }: { events: EventSummary[]; onOpen?: (event: string) => void; role?: string }) {
     if (!events.length) return <div className="sb-empty"><CalendarDays size={23} /><div><strong>No events yet</strong><p>Public events appear here after an organizer lists them. For a link-only event, use the organizer’s shared link.</p></div><a href="/login/organizer">Organizer sign-in <ArrowRight size={15} /></a></div>
     return <div className="sb-card-grid sb-event-grid">{events.map(event => {
         const full = event.slots.filled >= event.slots.capacity, percent = Math.round(event.slots.filled / event.slots.capacity * 100)
         return <article key={event.id} className="sb-event-card">
-            <div className="sb-event-top"><span className="sb-mini-mark"><CalendarDays size={18} /></span><span className="sb-pill">{full ? 'Full' : 'Spots available'}</span></div><p>{event.organizerPublicId ? <a className="sb-organizer-link" href={'/workspace?view=orgprofile&org=' + encodeURIComponent(event.organizerPublicId)}>{event.organizer}</a> : event.organizer}{event.verifiedOrganizer ? ' · Verified organizer' : ''}</p><h3>{event.title}</h3>
+            <div className="sb-event-top"><span className="sb-mini-mark"><CalendarDays size={18} /></span><span className="sb-pill">{full ? 'Full' : 'Spots available'}</span></div><h3>{event.title}</h3><EventHost event={event} />
             <div className="sb-event-meta"><span>{event.tiers.length === 1 ? event.tiers[0] : event.tiers.join(' / ')}</span><span>{event.matches.length} {event.matches.length === 1 ? 'match' : 'matches'}</span></div>
-            <div className="sb-progress" aria-hidden="true"><span style={{ width: Math.max(0, Math.min(100, percent)) + '%' }} /></div><div className="sb-event-bottom"><span>{event.slots.filled}/{event.slots.capacity} slots used</span><a href={eventHref(event.id)} onClick={onOpen ? e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onOpen(event.id) } : undefined}>Open event <ArrowRight size={15} /></a></div>
+            <div className="sb-progress" aria-hidden="true"><span style={{ width: Math.max(0, Math.min(100, percent)) + '%' }} /></div><div className="sb-event-bottom"><span>{event.slots.filled}/{event.slots.capacity} squad slots used</span></div>
+            <div className="sb-event-actions">
+                {(!role || role === 'captain') ? <a className="primary" href={eventHref(event.id, 'matchday')} onClick={role === 'captain' && onOpen ? e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onOpen(event.id) } : undefined}>{role === 'captain' || full ? 'Match Day' : 'Register squad'} <ArrowRight size={15} /></a> : onOpen ? <a className="primary" href={eventHref(event.id, 'control')} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onOpen(event.id) }}>Open event <ArrowRight size={15} /></a> : null}
+                <a className="secondary" href={eventHref(event.id)}>View standings</a>
+            </div>
         </article>
     })}</div>
 }
