@@ -1,0 +1,269 @@
+.sb-admin-stack,
+.sb-admin-overview {
+    display: grid;
+    gap: 18px
+}
+
+.sb-admin-toolbar,
+.sb-admin-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap
+}
+
+.sb-admin-toolbar p,
+.sb-admin-stack h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px
+}
+
+.sb-admin-toolbar p {
+    font-size: 13px;
+    color: #a4b3b5
+}
+
+.sb-admin-toolbar svg,
+.sb-admin-stack h2 svg {
+    color: #cdf58b
+}
+
+.sb-admin-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+    gap: 12px;
+    margin-top: 16px
+}
+
+.sb-admin-stat {
+    min-width: 0;
+    text-align: left;
+    padding: 14px;
+    border-radius: 11px;
+    border: 1px solid #35413e;
+    background: #121c20;
+    color: #e3eaf1
+}
+
+.sb-admin-stat>div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px
+}
+
+.sb-admin-stat small {
+    font-size: 12px;
+    line-height: 1.4;
+    color: #a4b3b5
+}
+
+.sb-admin-stat strong {
+    display: block;
+    color: #cdf58b;
+    font-size: 29px;
+    margin-top: 8px
+}
+
+.sb-admin-filter-stat {
+    cursor: pointer;
+    font: inherit
+}
+
+.sb-admin-filter-stat:hover {
+    border-color: #cdf58b
+}
+
+.sb-admin-badge {
+    display: inline-flex;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 5px 9px;
+    border-radius: 20px;
+    white-space: normal;
+    line-height: 1.4;
+    border: 1px solid #48565a;
+    background: #253238;
+    color: #c5d1d5
+}
+
+.sb-admin-verified {
+    color: #cff58b;
+    background: #243a25;
+    border-color: #59784a
+}
+
+.sb-admin-pending {
+    color: #fbe09c;
+    background: #3b3020;
+    border-color: #7c6436
+}
+
+.sb-admin-rejected {
+    color: #ffb9ad;
+    background: #3d2728;
+    border-color: #7e5151
+}
+
+.sb-admin-search {
+    display: grid;
+    grid-template-columns: minmax(190px, 1fr) auto minmax(160px, .55fr) auto;
+    gap: 10px;
+    align-items: end;
+    margin: 18px 0
+}
+
+.sb-admin-search label {
+    min-width: 0
+}
+
+.sb-admin-org {
+    padding: 16px;
+    margin: 10px 0;
+    border: 1px solid #35413e;
+    border-radius: 12px;
+    background: #121c20
+}
+
+.sb-admin-org-main {
+    display: flex;
+    gap: 11px;
+    align-items: flex-start;
+    flex-wrap: wrap
+}
+
+.sb-admin-avatar {
+    display: grid;
+    place-items: center;
+    width: 43px;
+    height: 43px;
+    flex: 0 0 43px;
+    border-radius: 12px;
+    background: #283a30;
+    border: 1px solid #526749;
+    color: #cdf58b;
+    font-size: 20px;
+    font-weight: 800
+}
+
+.sb-admin-org-identity {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere
+}
+
+.sb-admin-org h3 {
+    margin: 0
+}
+
+.sb-admin-org p {
+    margin: 4px 0
+}
+
+.sb-admin-org small {
+    font-size: 12px;
+    color: #a4b3b5
+}
+
+.sb-admin-org-metrics {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin: 12px 0;
+    color: #b2bec1;
+    font-size: 13px
+}
+
+.sb-admin-org-metrics strong {
+    color: #e9f1f0
+}
+
+.sb-admin-org details {
+    border-top: 1px solid #35413e;
+    padding-top: 10px;
+    margin-bottom: 10px
+}
+
+.sb-admin-org summary {
+    cursor: pointer;
+    font-weight: 700
+}
+
+.sb-admin-details dl {
+    display: grid;
+    grid-template-columns: minmax(100px, 1fr) 1fr;
+    gap: 7px;
+    max-width: 540px
+}
+
+.sb-admin-details dt {
+    color: #a4b3b5
+}
+
+.sb-admin-details dd {
+    margin: 0
+}
+
+.sb-admin-event-list {
+    list-style: none;
+    padding: 0
+}
+
+.sb-admin-event-list li {
+    padding: 8px 0;
+    border-top: 1px solid #35413e;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap
+}
+
+.sb-admin-event-list span {
+    color: #a4b3b5;
+    font-size: 13px
+}
+
+.sb-admin-org .actions {
+    flex-wrap: wrap
+}
+
+.sb-admin-stack a.secondary {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+    text-decoration: none
+}
+
+@media(max-width:800px) {
+    .sb-admin-search {
+        grid-template-columns: minmax(0, 1fr) auto
+    }
+}
+
+@media(max-width:430px) {
+    .sb-admin-stat {
+        padding: 11px
+    }
+
+    .sb-admin-stat strong {
+        font-size: 24px
+    }
+
+    .sb-admin-org {
+        padding: 12px
+    }
+
+    .sb-admin-search {
+        grid-template-columns: 1fr
+    }
+
+    .sb-admin-org-main>.sb-admin-badge {
+        margin-left: 54px
+    }
+
+    .sb-admin-toolbar {
+        align-items: flex-start
+    }
+}
