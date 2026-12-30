@@ -1,3 +1,4 @@
+import { adminDirectory, adminOverview, directoryStatuses, type DirectoryStatus } from './adminDashboard.ts'
 import { ensureIdentity, myProfile, ownerIdentity, publicOrganizer, publicOrganizerOwner, saveIdentity } from './profiles.ts'
 import QRCode from 'qrcode'
 import { checkDnsProof, decideOrgReview, listOrgReviews, listingStatus, lookupTxt, organizerProfile, organizerVerified, requestOrgReview, startProof, trialCapacity, type TxtLookup } from './organizerVerification.ts'
@@ -394,6 +395,14 @@ export function createApp(db: Store, { origin, staticDir, mail, reviewMode = fal
                     catch (e) { return fail(409, e instanceof Error ? e.message : 'Review could not be saved.') }
                     return send(res, 200, { ok: true })
                 }
+            }
+            if ((path === '/api/admin/dashboard' || path === '/api/admin/organizer-directory') && method === 'GET') {
+                if (user?.kind !== 'admin') return fail(user ? 403 : 401, 'Admin access required.')
+                if (staffPostgresRequired && !staff) return fail(503, 'Organizer database is unavailable.')
+                if (path === '/api/admin/dashboard') return send(res, 200, await adminOverview(db, staff))
+                const search = searchParams.get('q') ?? '', status = searchParams.get('status') ?? 'all', page = Number(searchParams.get('page') ?? '1')
+                if (search.length > 254 || !directoryStatuses.includes(status as DirectoryStatus) || !Number.isSafeInteger(page) || page < 1 || page > 100000) return fail(400, 'Invalid directory filters.')
+                return send(res, 200, await adminDirectory(db, staff, { search: search.trim().toLowerCase(), status: status as DirectoryStatus, page }))
             }
             if (path === '/api/admin/organizers' && method === 'GET') {
                 if (user?.kind !== 'admin') return fail(user ? 403 : 401, 'Admin access required.')
