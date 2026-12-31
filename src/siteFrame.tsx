@@ -2,21 +2,29 @@ import { ArrowRight, CalendarDays, Crosshair, Film, Gamepad2, LayoutGrid, Menu, 
 import { useState, type ReactNode } from 'react'
 import { portals } from './liveTools.tsx'
 
-export type View = 'events' | 'standings' | 'watch' | 'matchday' | 'control' | 'review' | 'account'
-export type EventSummary = { verifiedOrganizer?: boolean; id: string; title: string; organizer: string; tiers: string[]; slots: { filled: number; capacity: number }; matches: { id: string; stream?: string }[] }
-const icons = { events: CalendarDays, standings: Trophy, watch: Film, matchday: Gamepad2, control: SlidersHorizontal, review: ShieldCheck, account: UsersRound }
-export const names: Record<View, string> = { events: 'Events', standings: 'Standings', watch: 'Watch', matchday: 'Match Day', control: 'Control Room', review: 'Review Queue', account: 'Account' }
+export type View = 'events' | 'standings' | 'watch' | 'matchday' | 'control' | 'review' | 'orgverify' | 'account' | 'profile' | 'orgprofile' | 'admindash'
+export type EventSummary = { verifiedOrganizer?: boolean; organizerPublicId?: string; id: string; title: string; organizer: string; tiers: string[]; slots: { filled: number; capacity: number }; matches: { id: string; stream?: string }[] }
+export const publicViews = ['events', 'standings', 'watch'] as const
+export const isPublicView = (view: View): view is (typeof publicViews)[number] => publicViews.some(item => item === view)
+const icons = { events: CalendarDays, standings: Trophy, watch: Film, matchday: Gamepad2, control: SlidersHorizontal, review: ShieldCheck, orgverify: ShieldCheck, account: UsersRound, profile: UsersRound, orgprofile: UsersRound, admindash: LayoutGrid }
+export const names: Record<View, string> = { events: 'Events', standings: 'Standings', watch: 'Watch', matchday: 'Match Day', control: 'Control Room', review: 'Review Queue', orgverify: 'Organizer Verification', account: 'Account', profile: 'My Profile', orgprofile: 'Organizer Profile', admindash: 'Dashboard' }
 export function initialView(): View {
+    const path = window.location.pathname.slice(1)
+    if (publicViews.some(view => view === path)) return path as (typeof publicViews)[number]
     const v = new URLSearchParams(window.location.search).get('view')
-    return v && Object.hasOwn(names, v) ? v as View : 'events'
+    return v && Object.hasOwn(names, v) ? v as View : path === 'login/admin' ? 'admindash' : 'events'
 }
-export function eventHref(id: string, view: View = 'events') { return '/workspace?' + new URLSearchParams({ view, event: id }) }
+export function eventHref(id: string, view: View = 'standings') {
+    const query = new URLSearchParams(isPublicView(view) ? {} : { view })
+    if (id) query.set('event', id)
+    const suffix = query.toString()
+    return (isPublicView(view) ? '/' + view : '/workspace') + (suffix ? '?' + suffix : '')
+}
 
 export function SiteFrame({ children, active, view, role, onNavigate }: { children: ReactNode; active: boolean; view: View; role?: string; onNavigate: (view: View) => void }) {
     const [mobile, setMobile] = useState(false)
-    const publicLinks: View[] = ['events', 'standings', 'watch']
-    const roleLinks: View[] = role === 'organizer' ? ['control', 'review'] : role === 'captain' ? ['matchday'] : role === 'admin' ? ['control'] : []
-    const links = [...publicLinks, ...roleLinks, ...(role ? ['account' as const] : [])]
+    const roleLinks: View[] = role === 'organizer' ? ['control', 'review', 'profile'] : role === 'captain' ? ['matchday', 'profile'] : role === 'admin' ? ['admindash', 'orgverify', 'control'] : []
+    const links = [...publicViews, ...roleLinks, ...(role ? ['account' as const] : [])]
     const home = window.location.pathname === '/' && !active
     return <div className="sb-site"><a className="sb-skip" href="#main-content">Skip to content</a>
         <header className="sb-header" onKeyDown={e => { if (e.key === 'Escape' && mobile) { setMobile(false); e.currentTarget.querySelector<HTMLButtonElement>('.sb-menu-toggle')?.focus() } }}><div className="sb-header-inner">
@@ -24,13 +32,13 @@ export function SiteFrame({ children, active, view, role, onNavigate }: { childr
             <button type="button" className="sb-menu-toggle" aria-expanded={mobile} aria-controls="site-nav" aria-label={mobile ? 'Close navigation' : 'Open navigation'} onClick={() => setMobile(!mobile)}>{mobile ? <X size={22} /> : <Menu size={22} />}</button>
             <nav id="site-nav" aria-label="Main navigation" className={'sb-nav' + (mobile ? ' is-open' : '')}>
                 {home && <a href="/" aria-current="page">Home</a>}
-                {links.map(key => { const Icon = icons[key]; return <a key={key} href={'/workspace?view=' + key} aria-current={active && view === key ? 'page' : undefined} onClick={e => { if (!active || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); setMobile(false); onNavigate(key) }}><Icon size={16} />{key === 'control' && role === 'admin' ? 'Admin Tools' : names[key]}</a> })}
+                {links.map(key => { const Icon = icons[key]; return <a key={key} href={eventHref('', key)} aria-current={active && view === key ? 'page' : undefined} onClick={e => { if (!active || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); setMobile(false); onNavigate(key) }}><Icon size={16} />{key === 'control' && role === 'admin' ? 'Admin Tools' : names[key]}</a> })}
             </nav>
             {!role && <a className="sb-top-cta" href="/login/player">Sign in <ArrowRight size={15} /></a>}
             {role && <span className="sb-role"><span />{role === 'captain' ? 'Captain' : role === 'admin' ? 'Admin' : 'Organizer'}</span>}
         </div></header>
         {children}
-        <footer className="sb-footer"><div className="sb-footer-inner"><div><strong>ScrimBoard</strong><small>Built for community and campus scrims.</small></div><nav aria-label="Footer links"><a href="/workspace?view=events">Events</a><a href="/login/organizer">Organizer sign-in</a><a href="/login/admin">Admin sign-in</a></nav><span>Local instance</span></div></footer>
+        <footer className="sb-footer"><div className="sb-footer-inner"><div><strong>ScrimBoard</strong><small>Built for community and campus scrims.</small></div><nav aria-label="Footer links"><a href="/events">Events</a><a href="/login/organizer">Organizer sign-in</a><a href="/login/admin">Admin sign-in</a></nav><span>Local instance</span></div></footer>
     </div>
 }
 
@@ -42,7 +50,7 @@ export function Home({ events }: { events: EventSummary[] }) {
             <div className="sb-hero-copy"><p className="sb-kicker"><span /> BGMI · COMMUNITY & CAMPUS</p>
                 <h1>Match day,<br /> <em>under control.</em></h1>
                 <p>Find a scrim, get your squad checked in, and follow results as organizers publish them. One place from registration to the final standings.</p>
-                <div className="actions"><a className="primary" href="/workspace?view=events">Explore events <ArrowRight size={17} /></a><a className="secondary" href="/login/organizer">Organizer sign-in</a></div>
+                <div className="actions"><a className="primary" href="/events">Explore events <ArrowRight size={17} /></a><a className="secondary" href="/login/organizer">Organizer sign-in</a></div>
             </div>
             <div className="sb-hero-art"><div className="sb-orbit sb-orbit-a" /><div className="sb-orbit sb-orbit-b" /><div className="sb-orbit sb-orbit-c" /><Crosshair className="sb-art-target" size={224} strokeWidth={.5} />
                 <div className="sb-radar-dot sb-dot-1" /><div className="sb-radar-dot sb-dot-2" />
@@ -58,14 +66,21 @@ export function Home({ events }: { events: EventSummary[] }) {
     </main>
 }
 
-export function EventCards({ events, onOpen }: { events: EventSummary[]; onOpen?: (event: string) => void }) {
-    if (!events.length) return <div className="sb-empty"><CalendarDays size={23} /><div><strong>No events yet</strong><p>New events will appear here when an organizer creates one.</p></div><a href="/login/organizer">Organizer sign-in <ArrowRight size={15} /></a></div>
+export function EventHost({ event }: { event: EventSummary }) {
+    return <div className="sb-event-host"><span className="sb-host-label">Hosted by</span>{event.organizerPublicId ? <a className="sb-organizer-link" href={'/workspace?view=orgprofile&org=' + encodeURIComponent(event.organizerPublicId)}>{event.organizer} <ArrowRight size={14} aria-hidden="true" /></a> : <strong>{event.organizer}</strong>}{event.verifiedOrganizer && <span className="sb-verified-host"><ShieldCheck size={14} aria-hidden="true" /> Verified organizer</span>}</div>
+}
+export function EventCards({ events, onOpen, role }: { events: EventSummary[]; onOpen?: (event: string) => void; role?: string }) {
+    if (!events.length) return <div className="sb-empty"><CalendarDays size={23} /><div><strong>No events yet</strong><p>Public events appear here after an organizer lists them. For a link-only event, use the organizer’s shared link.</p></div><a href="/login/organizer">Organizer sign-in <ArrowRight size={15} /></a></div>
     return <div className="sb-card-grid sb-event-grid">{events.map(event => {
         const full = event.slots.filled >= event.slots.capacity, percent = Math.round(event.slots.filled / event.slots.capacity * 100)
         return <article key={event.id} className="sb-event-card">
-            <div className="sb-event-top"><span className="sb-mini-mark"><CalendarDays size={18} /></span><span className="sb-pill">{full ? 'Full' : 'Spots available'}</span></div><p>{event.organizer}{event.verifiedOrganizer ? ' · Verified organizer' : ''}</p><h3>{event.title}</h3>
+            <div className="sb-event-top"><span className="sb-mini-mark"><CalendarDays size={18} /></span><span className="sb-pill">{full ? 'Full' : 'Spots available'}</span></div><h3>{event.title}</h3><EventHost event={event} />
             <div className="sb-event-meta"><span>{event.tiers.length === 1 ? event.tiers[0] : event.tiers.join(' / ')}</span><span>{event.matches.length} {event.matches.length === 1 ? 'match' : 'matches'}</span></div>
-            <div className="sb-progress" aria-hidden="true"><span style={{ width: Math.max(0, Math.min(100, percent)) + '%' }} /></div><div className="sb-event-bottom"><span>{event.slots.filled}/{event.slots.capacity} slots used</span><a href={eventHref(event.id)} onClick={onOpen ? e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onOpen(event.id) } : undefined}>Open event <ArrowRight size={15} /></a></div>
+            <div className="sb-progress" aria-hidden="true"><span style={{ width: Math.max(0, Math.min(100, percent)) + '%' }} /></div><div className="sb-event-bottom"><span>{event.slots.filled}/{event.slots.capacity} squad slots used</span></div>
+            <div className="sb-event-actions">
+                {(!role || role === 'captain') ? <a className="primary" href={eventHref(event.id, 'matchday')} onClick={role === 'captain' && onOpen ? e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onOpen(event.id) } : undefined}>{role === 'captain' || full ? 'Match Day' : 'Register squad'} <ArrowRight size={15} /></a> : onOpen ? <a className="primary" href={eventHref(event.id, 'control')} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); onOpen(event.id) }}>Open event <ArrowRight size={15} /></a> : null}
+                <a className="secondary" href={eventHref(event.id)}>View standings</a>
+            </div>
         </article>
     })}</div>
 }

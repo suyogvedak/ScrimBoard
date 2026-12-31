@@ -1054,3 +1054,325 @@
         grid-template-columns: 1fr
     }
 }
+
+/* Event discovery and roster entry: a direct, touch-friendly player journey. */
+.sb-site .sb-event-card h3 {
+    margin: 14px 0 8px
+}
+
+.sb-event-host {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 9px;
+    min-width: 0;
+    margin: 0 0 15px;
+    font-size: 13px;
+    overflow-wrap: anywhere
+}
+
+.sb-host-label {
+    color: var(--sb-muted);
+    font-size: 12px
+}
+
+.sb-site .sb-organizer-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--accent);
+    font-weight: 750;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-decoration: underline
+}
+
+.sb-organizer-link svg,
+.sb-verified-host svg {
+    flex: none
+}
+
+.sb-verified-host {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #b3dda3;
+    font-size: 11px;
+    border: 1px solid #3d5748;
+    border-radius: 20px;
+    padding: 3px 7px
+}
+
+.sb-event-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+    min-width: 0
+}
+
+.sb-event-card .sb-event-actions>a {
+    flex: 1 1 110px
+}
+
+.sb-event-actions>a {
+    min-height: 44px;
+    max-width: 100%
+}
+
+.sb-event-context {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    background: var(--sb-surface);
+    border: 1px solid var(--sb-line);
+    border-radius: 14px;
+    padding: 18px 22px;
+    margin: 0 0 15px;
+    overflow-wrap: anywhere
+}
+
+.sb-event-context>div:first-child {
+    min-width: 0
+}
+
+.sb-event-context h2 {
+    margin: 0 0 9px;
+    display: block;
+    font-size: 22px;
+    line-height: 1.25
+}
+
+.sb-event-context .sb-event-host {
+    margin-bottom: 5px
+}
+
+.sb-event-context p:last-child {
+    margin: 0;
+    font-size: 13px
+}
+
+.sb-event-context .sb-event-actions {
+    margin: 0
+}
+
+.sb-site .sb-back-events {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    width: fit-content;
+    font-weight: 700
+}
+
+.sb-roster-player {
+    min-inline-size: 0;
+    max-width: 100%;
+    padding: 12px 14px;
+    border: 1px solid #35413e;
+    border-radius: 10px;
+    background: #11191d
+}
+
+.sb-roster-player legend {
+    padding-inline: 6px;
+    color: #dce9df;
+    font-weight: 750;
+    font-size: 13px
+}
+
+.sb-roster-optional {
+    border-style: dashed
+}
+
+.sb-roster-optional legend {
+    color: #b8c5c1
+}
+
+.sb-roster-player small {
+    display: block;
+    margin: 8px 0 0;
+    color: var(--sb-muted, #a1a9a8);
+    font-size: 12px
+}
+
+.sb-roster-player .form-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px
+}
+
+.sb-site .sb-squad-registration>button {
+    width: 100%;
+    min-height: 46px
+}
+
+.sb-squad-registration .sb-notice {
+    margin: 0;
+    overflow-wrap: anywhere
+}
+
+.sb-profile-stack,
+.sb-profile-stack>section,
+.sb-profile-stack>div,
+.sb-profile-event-head>div {
+    min-width: 0
+}
+
+.sb-profile-stack h2,
+.sb-profile-stack h3 {
+    overflow-wrap: anywhere
+}
+
+.sb-profile-stack .sb-profile-table,
+.sb-site .table-scroll {
+    max-width: 100%
+}
+
+@media(max-width:760px) {
+
+    .sb-site .sb-nav a,
+    .sb-site .sb-top-cta,
+    .sb-site .sb-menu-toggle {
+        min-height: 44px
+    }
+
+    .sb-site .sb-menu-toggle {
+        width: 44px
+    }
+
+    .sb-site .sb-nav a {
+        min-width: 0;
+        overflow-wrap: anywhere
+    }
+
+    .sb-site .sb-directory-tools {
+        flex-wrap: wrap;
+        gap: 7px;
+        align-items: start
+    }
+
+    .sb-site .sb-directory-tools label {
+        width: 100%;
+        min-width: 0
+    }
+
+    .sb-site .sb-directory-tools p {
+        white-space: normal;
+        margin: 0
+    }
+
+    .sb-site .sb-workspace .sb-directory-tools input,
+    .sb-site .sb-workspace input:not([type=file]),
+    .sb-site .sb-workspace select,
+    .sb-site .sb-workspace textarea {
+        max-width: 100%;
+        min-width: 0;
+        font-size: 16px;
+        min-height: 44px
+    }
+
+    .sb-site .sb-workspace .stack,
+    .sb-site .sb-workspace .stack label,
+    .sb-site .sb-workspace .form-row,
+    .sb-site .sb-workspace .form-row>* {
+        min-width: 0
+    }
+
+    .sb-site .sb-work-head,
+    .sb-site .workspace-panel,
+    .sb-site .sb-empty {
+        overflow-wrap: anywhere
+    }
+
+    .sb-site .sb-work-head>div {
+        min-width: 0;
+        max-width: 100%
+    }
+
+    .sb-site .sb-event-host a {
+        min-height: 44px
+    }
+
+    .sb-event-context {
+        align-items: stretch;
+        flex-direction: column;
+        gap: 10px;
+        padding: 16px
+    }
+
+    .sb-event-context .sb-event-actions>a {
+        flex: 1 1 auto
+    }
+}
+
+@media(max-width:470px) {
+    .sb-site .sb-header-inner {
+        gap: 8px;
+        grid-template-columns: minmax(0, 1fr) auto auto
+    }
+
+    .sb-site .sb-brand {
+        min-width: 0;
+        font-size: 18px;
+        gap: 5px;
+        letter-spacing: -.055em
+    }
+
+    .sb-site .sb-mark {
+        flex: none
+    }
+
+    .sb-site .sb-brand small {
+        letter-spacing: .12em
+    }
+
+    .sb-site .sb-role {
+        padding: 6px 7px
+    }
+
+    .sb-site .sb-nav.is-open {
+        grid-template-columns: 1fr
+    }
+
+    .sb-site .sb-event-card {
+        padding: 16px
+    }
+
+    .sb-event-card .sb-event-actions>a {
+        flex: 1 1 100%
+    }
+
+    .sb-site .sb-event-picker select {
+        min-width: 0
+    }
+
+    .sb-site .sb-roster-player .form-row {
+        grid-template-columns: minmax(0, 1fr)
+    }
+
+    .sb-site .sb-squad-registration>button {
+        white-space: normal
+    }
+
+    .sb-site .sb-profile-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px
+    }
+
+    .sb-site .sb-profile-stat {
+        overflow-wrap: anywhere
+    }
+
+    .sb-site .sb-profile-identity {
+        gap: 10px
+    }
+
+    .sb-site .sb-profile-identity h2 {
+        display: block
+    }
+
+    .sb-site .sb-profile-hero .actions>* {
+        flex: 1 1 100%
+    }
+}

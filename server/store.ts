@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
-import type { DB, Tier } from '../src/domain.ts'
+import { MAX_MATCH_SQUADS, DEFAULT_SQUAD_CAPACITY, type DB, type Tier } from '../src/domain.ts'
 
 export const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 export function passwordHash(password: string, salt = randomBytes(16).toString('hex')) {
@@ -38,7 +38,10 @@ export function openStore(path: string) {
  CREATE TABLE IF NOT EXISTS account_link(token TEXT PRIMARY KEY,purpose TEXT NOT NULL CHECK(purpose IN ('signup','reset')),email TEXT NOT NULL,actor TEXT REFERENCES account(id),expires INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS account_link_email ON account_link(email,purpose);
  CREATE TABLE IF NOT EXISTS account_attempt(bucket TEXT PRIMARY KEY,hits INTEGER NOT NULL,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS account_identity(actor TEXT PRIMARY KEY REFERENCES account(id),public_id TEXT NOT NULL UNIQUE,display_name TEXT NOT NULL DEFAULT '',bio TEXT NOT NULL DEFAULT '',ign TEXT NOT NULL DEFAULT '',uid TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS event_owner ON event(owner);
  CREATE TABLE IF NOT EXISTS match_room(event_id TEXT NOT NULL REFERENCES event(id),match_id TEXT NOT NULL,version TEXT NOT NULL,room_code TEXT NOT NULL,room_password TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(event_id,match_id));`)
+    db.exec("INSERT OR IGNORE INTO account_identity(actor,public_id) SELECT owner,lower(hex(randomblob(16))) FROM event GROUP BY owner")
     return db
 }
 export type Store = ReturnType<typeof openStore>
@@ -60,9 +63,12 @@ export function addAccount(db: Store, email: string, password: string, kind: Act
 }
 export function addEvent(db: Store, event: { id: string; title: string; organizer: string; owner: string; tiers: Tier[]; state: DB }) {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(event.id) || !event.title.trim() || !event.organizer.trim()) throw Error('Invalid event name or slug.')
+    const cap = event.state.capacity ?? DEFAULT_SQUAD_CAPACITY
+    if (!Number.isInteger(cap) || cap < 2 || cap > MAX_MATCH_SQUADS) throw Error(`Event capacity must be 2 to ${MAX_MATCH_SQUADS} squads.`)
     const owner = db.prepare("SELECT id FROM account WHERE id=? AND kind='organizer'").get(event.owner)
     if (!owner) throw Error('An organizer account must own the event.')
     db.prepare('INSERT INTO event(id,title,organizer,owner,tiers,state) VALUES(?,?,?,?,?,?)').run(event.id, event.title, event.organizer, event.owner, JSON.stringify(event.tiers), JSON.stringify(event.state))
+    db.prepare('INSERT OR IGNORE INTO account_identity(actor,public_id) VALUES (?,lower(hex(randomblob(16))))').run(event.owner)
 }
 export function loadEvent(db: Store, id: string) {
     return db.prepare('SELECT * FROM event WHERE id=?').get(id) as EventRow | undefined
