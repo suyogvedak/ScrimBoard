@@ -3,7 +3,7 @@ import { ProfilePage, PublicOrganizerPage } from './profilePages.tsx'
 import React, { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { MAX_MATCH_SQUADS, REQUIRED_PLAYERS, type DB, type Squad, type Tier } from './domain.ts'
 import type { board } from './fees.ts'
-import { DeliveryContact, EventSetup, portals } from './liveTools.tsx'
+import { DeliveryContact, EventSetup, portals, cloudBuild } from './liveTools.tsx'
 import { CalendarDays, ChevronRight, CircleHelp, Radio, Trophy } from 'lucide-react'
 import { EventCards, EventHost, Home, SiteFrame, eventHref, initialView, isPublicView, names, type View } from './siteFrame.tsx'
 import './website.css'
@@ -71,7 +71,8 @@ export function ServerWorkspace() {
         window.addEventListener('popstate', restore)
         return () => window.removeEventListener('popstate', restore)
     }, [])
-    const signup = /^\/signup\/(player|organizer|admin)$/.exec(window.location.pathname)?.[1] as 'player' | 'organizer' | 'admin' | undefined
+    const signupPath = /^\/signup\/(player|organizer|admin)$/.exec(window.location.pathname)?.[1] as 'player' | 'organizer' | 'admin' | undefined
+    const signup = cloudBuild && signupPath === 'admin' ? undefined : signupPath
     const portal = portals.find(([path]) => path === window.location.pathname)
     const portalKind: Session['kind'] | undefined = portal ? (portal[0].endsWith('/player') ? 'captain' : portal[0].endsWith('/admin') ? 'admin' : 'organizer') : undefined
     const active = session && (!portalKind || session.kind === portalKind) ? session : null

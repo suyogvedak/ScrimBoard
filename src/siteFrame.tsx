@@ -1,6 +1,6 @@
 import { ArrowRight, CalendarDays, Crosshair, Film, Gamepad2, LayoutGrid, Menu, ShieldCheck, SlidersHorizontal, Trophy, UsersRound, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
-import { portals } from './liveTools.tsx'
+import { portals, cloudBuild } from './liveTools.tsx'
 
 export type View = 'events' | 'standings' | 'watch' | 'matchday' | 'control' | 'review' | 'orgverify' | 'account' | 'profile' | 'orgprofile' | 'admindash'
 export type EventSummary = { verifiedOrganizer?: boolean; organizerPublicId?: string; id: string; title: string; organizer: string; tiers: string[]; slots: { filled: number; capacity: number }; matches: { id: string; stream?: string }[] }
@@ -12,7 +12,7 @@ export function initialView(): View {
     const path = window.location.pathname.slice(1)
     if (publicViews.some(view => view === path)) return path as (typeof publicViews)[number]
     const v = new URLSearchParams(window.location.search).get('view')
-    return v && Object.hasOwn(names, v) ? v as View : path === 'login/admin' ? 'admindash' : 'events'
+    return v && Object.hasOwn(names, v) && (!cloudBuild || v !== 'admindash' && v !== 'orgverify') ? v as View : path === 'login/admin' && !cloudBuild ? 'admindash' : 'events'
 }
 export function eventHref(id: string, view: View = 'standings') {
     const query = new URLSearchParams(isPublicView(view) ? {} : { view })
@@ -37,8 +37,9 @@ export function SiteFrame({ children, active, view, role, onNavigate }: { childr
             {!role && <a className="sb-top-cta" href="/login/player">Sign in <ArrowRight size={15} /></a>}
             {role && <span className="sb-role"><span />{role === 'captain' ? 'Captain' : role === 'admin' ? 'Admin' : 'Organizer'}</span>}
         </div></header>
+        {cloudBuild && <div className="sb-container" style={{ paddingTop: 12, paddingBottom: 8, color: '#aebcb8', fontSize: 13 }}>Portfolio demo • Use fictional player details and match evidence only. Live payments are disabled.</div>}
         {children}
-        <footer className="sb-footer"><div className="sb-footer-inner"><div><strong>ScrimBoard</strong><small>Built for community and campus scrims.</small></div><nav aria-label="Footer links"><a href="/events">Events</a><a href="/login/organizer">Organizer sign-in</a><a href="/login/admin">Admin sign-in</a></nav><span>Local instance</span></div></footer>
+        <footer className="sb-footer"><div className="sb-footer-inner"><div><strong>ScrimBoard</strong><small>Built for community and campus scrims.</small></div><nav aria-label="Footer links"><a href="/events">Events</a><a href="/login/organizer">Organizer sign-in</a>{!cloudBuild && <a href="/login/admin">Admin sign-in</a>}</nav><span>{cloudBuild ? "Portfolio instance" : "Local instance"}</span></div></footer>
     </div>
 }
 
@@ -54,7 +55,7 @@ export function Home({ events }: { events: EventSummary[] }) {
             </div>
             <div className="sb-hero-art"><div className="sb-orbit sb-orbit-a" /><div className="sb-orbit sb-orbit-b" /><div className="sb-orbit sb-orbit-c" /><Crosshair className="sb-art-target" size={224} strokeWidth={.5} />
                 <div className="sb-radar-dot sb-dot-1" /><div className="sb-radar-dot sb-dot-2" />
-                <div className="sb-brief"><div className="sb-brief-top"><LayoutGrid size={17} /> MATCH DAY BOARD <span>LOCAL</span></div><div><span>Events on this instance</span><strong>{String(events.length).padStart(2, '0')}</strong></div><div><span>Open squad spots</span><strong>{String(open).padStart(2, '0')}</strong></div><div><span>Watch links</span><strong>{String(broadcasts).padStart(2, '0')}</strong></div></div>
+                <div className="sb-brief"><div className="sb-brief-top"><LayoutGrid size={17} /> MATCH DAY BOARD <span>{cloudBuild ? "DEMO" : "LOCAL"}</span></div><div><span>Events on this instance</span><strong>{String(events.length).padStart(2, '0')}</strong></div><div><span>Open squad spots</span><strong>{String(open).padStart(2, '0')}</strong></div><div><span>Watch links</span><strong>{String(broadcasts).padStart(2, '0')}</strong></div></div>
             </div>
         </section>
         <section className="sb-section"><div className="sb-section-title"><p className="sb-kicker">01 / EVENT DIRECTORY</p><h2>Find your next scrim</h2><p>Browse community and campus events on this ScrimBoard instance.</p></div>

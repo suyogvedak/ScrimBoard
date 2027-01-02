@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
+    "build:cloud": "tsc --noEmit && vite build --mode cloud",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "serve": "node --env-file-if-exists=.env server/main.ts serve",
     "admin": "node --env-file-if-exists=.env server/main.ts",
@@ -23,6 +24,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",

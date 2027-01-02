@@ -7,7 +7,9 @@ type Contact = { channel: 'email' | 'phone'; address: string; verified: boolean 
 type Pass = { url: string; code: string; expires: number; delivered: boolean }
 type Organizer = { id: string; email: string; status?: string }
 type Mode = 'captain' | 'organizer' | 'admin'
-export const portals = [['/login/player', 'Player / captain'], ['/login/organizer', 'Organizer'], ['/login/admin', 'Platform admin']] as const
+const allPortals = [['/login/player', 'Player / captain'], ['/login/organizer', 'Organizer'], ['/login/admin', 'Platform admin']] as const
+export const cloudBuild = import.meta.env.MODE === 'cloud'
+export const portals = allPortals.filter(([path]) => !cloudBuild || path !== '/login/admin')
 
 export function EventSetup({ role, api, onCreated }: { role: Mode; api: Call; onCreated: (id: string) => Promise<void> }) {
     const [people, setPeople] = useState<Organizer[]>([]), [note, setNote] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState(false)
